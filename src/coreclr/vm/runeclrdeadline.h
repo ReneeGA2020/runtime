@@ -336,6 +336,44 @@ public:
         return true;
     }
 
+    // Steady-state epoch admission for one ordinary opcode. It performs exactly the work
+    // Check() would do when no boundary poll is due and the callback is live and owned by this
+    // thread, and nothing else. It mutates no member before every guard has passed, so a false
+    // return leaves pending, admitted and failure untouched for the complete check that runs
+    // next. Interval 1 can never satisfy the interval guard, so it stays a control.
+    //
+    // Order matters: the plain configuration members (epoch mode, interval, pending) are read
+    // only after the failure/active/owner admission. That order is what makes those plain reads
+    // sound: Begin() reads the published configuration and then releases m_owner and m_active, so
+    // observing active == 1 together with this thread as the owner happens-after a completed
+    // Configure, exactly as Check() already assumes, and the interval and pending fields are
+    // written only by the owning thread after Begin.
+    //
+    // Cleanup priority is preserved: Fail() records m_failure before it moves the phase out of
+    // Executing, so m_failure == 0 implies the phase is still Executing and no terminated cleanup
+    // charge is pending. A failure that arrives after the load but before the increment is the
+    // same one-opcode window Check() already permits between its own failure load and its counter
+    // update, not a new one; the next dispatch then goes through the complete helper.
+    FORCEINLINE bool TryAdmitEpochFast(void* owner) noexcept
+    {
+        if (VolatileLoad(&m_failure) != 0)
+            return false;
+
+        if (VolatileLoad(&m_active) != 1 || owner != m_owner.load(std::memory_order_acquire))
+            return false;
+
+        if (!m_epochMode)
+            return false;
+
+        INT32 pending = m_pending + 1;
+        if (pending >= m_interval)
+            return false;
+
+        m_pending = pending;
+        m_admitted = m_admitted + 1;
+        return true;
+    }
+
     // Bounded cleanup: only a finally/fault funclet of a terminated callback reaches this.
     // When the allowance is exhausted the phase is latched and the remaining author cleanup
     // is abandoned rather than run unbounded.

@@ -1093,10 +1093,12 @@ static FORCEINLINE bool RuneCLRIsDeadlineTableSafeOpcode(UINT32 opcode) noexcept
 #endif
 
 #if RUNECLR_SWITCH_MODE_DISPATCH
-// Prototype: one shared out-of-line copy instead of ~370 forced inline copies inside the switch.
-NOINLINE static bool RuneCLRChargeCallbackDeadline(RuneCLRDeadline* deadline, InterpMethodContextFrame* frame,
-                                                   InterpThreadContext* threadContext, UINT32 opcode,
-                                                   const void*& deadlineFrame, bool& deadlineBoundary)
+// One shared out-of-line copy of the complete charge. A checked stub first tries the tiny epoch
+// admission below and calls this only for a boundary poll, a frame switch, clock mode, an
+// elapsed poll interval, a failure or cleanup state, or an owner mismatch.
+NOINLINE static bool RuneCLRChargeCallbackDeadlineSlow(RuneCLRDeadline* deadline, InterpMethodContextFrame* frame,
+                                                       InterpThreadContext* threadContext, UINT32 opcode,
+                                                       const void*& deadlineFrame, bool& deadlineBoundary)
 #else
 static FORCEINLINE bool RuneCLRChargeCallbackDeadline(RuneCLRDeadline* deadline, InterpMethodContextFrame* frame,
                                                       InterpThreadContext* threadContext, UINT32 opcode,
@@ -1121,6 +1123,26 @@ static FORCEINLINE bool RuneCLRChargeCallbackDeadline(RuneCLRDeadline* deadline,
     deadlineBoundary = !safe;
     return deadline->Check(GetThread(), boundary);
 }
+
+#if RUNECLR_SWITCH_MODE_DISPATCH
+// Checked-stub charge. The raw opcode was already validated against this stub's opcode, so the
+// opcode-safe flag is a compile-time constant and the steady state needs no table load. When this
+// opcode is safe, the previous opcode was safe and the frame has not changed, the complete helper
+// would compute boundary = false and leave both frame caches at their current values, so the tiny
+// epoch admission reproduces exactly the work Check(boundary=false) does. Every other case calls
+// the shared helper, whose semantics and side effects are unchanged.
+template <uint32_t OPCODE>
+FORCEINLINE bool RuneCLRChargeSwitchOpcode(RuneCLRDeadline* deadline, InterpMethodContextFrame* frame,
+                                           InterpThreadContext* threadContext, UINT32 opcode,
+                                           const void*& deadlineFrame, bool& deadlineBoundary)
+{
+    constexpr bool safe = s_runeclrDeadlineOpcodeBytes.safe[OPCODE] != 0;
+    if (safe && !deadlineBoundary && deadlineFrame == frame && deadline->TryAdmitEpochFast(GetThread()))
+        return true;
+
+    return RuneCLRChargeCallbackDeadlineSlow(deadline, frame, threadContext, opcode, deadlineFrame, deadlineBoundary);
+}
+#endif
 
 // A denied ordinary body throws under the existing managed-dispatch handlers.
 // Only an actual EH finally/fault invocation may abandon its remaining author
@@ -1156,7 +1178,9 @@ static FORCEINLINE bool RuneCLRChargeCallbackDeadline(RuneCLRDeadline* deadline,
 // Windows Release central-switch backend: the per-frame checked mode is folded into the switch
 // index, so an unbudgeted frame reaches its handler with no mode test. Every opcode emits a
 // shared handler body plus two entry stubs: the unchecked case jumps straight in, the checked
-// case validates the raw opcode, charges once and then jumps in. Consecutive INTOP_CASE groups
+// case validates the raw opcode, charges once and then jumps in. The checked stub charges through
+// one tiny inline epoch admission and calls the shared helper only when a poll or a slow state
+// applies. Consecutive INTOP_CASE groups
 // still share the tail body because each stub jumps to its own label and falls through the next
 // stub chain, and only the checked stub charges.
 static_assert(INTOP_LAST > 0, "interpreter opcode count must be positive");
@@ -1166,7 +1190,7 @@ static_assert((uint64_t)INTOP_LAST * 3 <= (uint64_t)UINT32_MAX, "interpreter swi
     case (uint32_t)(x): goto RUNECLR_BODY_ ## x; \
     case RUNECLR_SWITCH_CHECKED(x): \
         if (opcode != (uint32_t)(x)) goto RUNECLR_INVALID_OPCODE; \
-        if (!RuneCLRChargeCallbackDeadline(runeclrFrameDeadline, pFrame, pThreadContext, opcode, runeclrDeadlineFrame, runeclrDeadlineBoundary)) \
+        if (!RuneCLRChargeSwitchOpcode<(uint32_t)(x)>(runeclrFrameDeadline, pFrame, pThreadContext, opcode, runeclrDeadlineFrame, runeclrDeadlineBoundary)) \
             goto RUNECLR_DENIED; \
         goto RUNECLR_BODY_ ## x; \
     RUNECLR_BODY_ ## x:
