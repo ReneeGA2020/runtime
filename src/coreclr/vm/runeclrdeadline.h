@@ -196,7 +196,10 @@ public:
     // is therefore < 2 declared periods plus ticker scheduling and poll-interval delays.
     ConfigureResult ConfigureEpoch(INT64 duration100ns, INT32 interval) noexcept
     {
-        if (duration100ns <= 0 || (interval != 1 && interval != 100 && interval != 1000))
+        // Epoch mode additionally accepts a 10000 poll interval for coarse round-based callbacks.
+        // Clock mode keeps its own, narrower list: this change is additive and epoch-only.
+        if (duration100ns <= 0 ||
+            (interval != 1 && interval != 100 && interval != 1000 && interval != 10000))
             return ConfigureResult::Invalid;
 
         LONG expected = RuneCLRDeadlineFresh;

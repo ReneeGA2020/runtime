@@ -165,6 +165,7 @@ namespace RuneCLR.CallbackEpochDeadline
             try
             {
                 EpochTerminates();
+                Epoch10000();
                 ClockTerminates();
                 CatchCannotContinue();
                 FilterCannotContinue();
@@ -303,6 +304,55 @@ namespace RuneCLR.CallbackEpochDeadline
             Check("epoch-detected-at-budget", detected >= budgetTicks && detected <= budgetTicks + 2);
             Console.WriteLine("epoch: budget=" + budgetTicks + " ticks detected=" + detected + " observed=" + (end - start) + " wall=" + watch.ElapsedMilliseconds + "ms");
             context.Unload();
+        }
+
+        // The coarse 10000 interval is accepted, reported, and still begins, ends and expires with
+        // the same deny semantics. A delegate call is an unsafe opcode, so even at this interval the
+        // boundary poll still charges and the epoch budget still terminates the callback.
+        private static void Epoch10000()
+        {
+            AssemblyLoadContext context = CreateEpochContextAt(50_000, CleanupBudget, 10_000);
+            WaitForQuery(context, 9, budget => budget > 0);
+            Check("epoch10k-interval", DeadlineApi.Query(context, 4) == 10_000);
+            Check("epoch10k-mode", DeadlineApi.Query(context, 8) == 1);
+            Check("epoch10k-budget", DeadlineApi.Query(context, 9) == 6);
+
+            Assembly author = LoadAuthor(context);
+            long token = DeadlineApi.Begin(context);
+            Check("epoch10k-begin", token != 0);
+            object? value = Call(author, "RuneCLR.CallbackEpochDeadline.Author", "Spin", 2_000L);
+            Check("epoch10k-end-ok", DeadlineApi.End(context, token) && value is long);
+            Check("epoch10k-interval-stable", DeadlineApi.Query(context, 4) == 10_000);
+
+            MethodInfo spin = author.GetType("RuneCLR.CallbackEpochDeadline.Author")!
+                .GetMethod("Spin", BindingFlags.Public | BindingFlags.Static)!;
+            var callee = (Func<long, long>)Delegate.CreateDelegate(typeof(Func<long, long>), spin);
+            long token2 = DeadlineApi.Begin(context);
+            Exception? error = null;
+            try
+            {
+                Call(author, "RuneCLR.CallbackEpochDeadline.Author", "CallDelegate", callee, InfiniteIterations);
+            }
+            catch (Exception caught)
+            {
+                error = caught;
+            }
+            finally
+            {
+                DeadlineApi.End(context, token2);
+            }
+            Check("epoch10k-expires", error is OperationCanceledException);
+            Check("epoch10k-reason", DeadlineApi.Query(context, 6) == 2);
+            context.Unload();
+
+            // Unsupported intervals stay rejected and leave the binder fresh for a valid configure.
+            AssemblyLoadContext rollback = CreateInterpreterRequired("rollback10k");
+            IntPtr binder = BinderOf(rollback);
+            Exception? bad = TryDeadlineOp(binder, 5, 50_000, 250);
+            Check("epoch10k-unsupported-rejected", bad is ArgumentOutOfRangeException);
+            Exception? good = TryDeadlineOp(binder, 5, 50_000, 10_000);
+            Check("epoch10k-rollback-allows-configure", good is null);
+            rollback.Unload();
         }
 
         private static void ClockTerminates()
