@@ -1125,18 +1125,19 @@ static FORCEINLINE bool RuneCLRChargeCallbackDeadline(RuneCLRDeadline* deadline,
 }
 
 #if RUNECLR_SWITCH_MODE_DISPATCH
-// The one shared charge for every checked stub. Each checked case validates its raw opcode and
-// jumps here, so the function holds a single copy of the admission instead of one per opcode.
-// When the opcode is safe, the previous opcode was safe and the frame has not changed, the full
-// helper would compute boundary = false and leave both frame caches at their current values, so
-// the tiny epoch admission reproduces exactly the work Check(boundary=false) does. Everything
-// else goes to the shared out-of-line helper with unchanged semantics.
-FORCEINLINE bool RuneCLRChargeShared(RuneCLRDeadline* deadline, InterpMethodContextFrame* frame,
-                                     InterpThreadContext* threadContext, UINT32 opcode,
-                                     const void*& deadlineFrame, bool& deadlineBoundary, bool fastEligible)
+// Eligible-bank charge. The stub already validated its raw opcode, so the opcode-safe flag is a
+// compile-time constant and the steady state needs no table load. When this opcode is safe, the
+// previous opcode was safe and the frame has not changed, the full helper would compute
+// boundary = false and leave both frame caches at their current values, so the tiny epoch
+// admission reproduces exactly the work Check(boundary=false) does. Everything else goes to the
+// shared out-of-line helper with unchanged semantics.
+template <uint32_t OPCODE>
+FORCEINLINE bool RuneCLRChargeSwitchFast(RuneCLRDeadline* deadline, InterpMethodContextFrame* frame,
+                                         InterpThreadContext* threadContext, UINT32 opcode,
+                                         const void*& deadlineFrame, bool& deadlineBoundary)
 {
-    const bool safe = s_runeclrDeadlineOpcodeBytes.safe[opcode] != 0;
-    if (fastEligible && safe && !deadlineBoundary && deadlineFrame == frame && deadline->TryAdmitEpochFast(GetThread()))
+    constexpr bool safe = s_runeclrDeadlineOpcodeBytes.safe[OPCODE] != 0;
+    if (safe && !deadlineBoundary && deadlineFrame == frame && deadline->TryAdmitEpochFast(GetThread()))
         return true;
 
     return RuneCLRChargeCallbackDeadlineSlow(deadline, frame, threadContext, opcode, deadlineFrame, deadlineBoundary);
@@ -1176,28 +1177,38 @@ FORCEINLINE bool RuneCLRChargeShared(RuneCLRDeadline* deadline, InterpMethodCont
 #elif RUNECLR_SWITCH_MODE_DISPATCH
 // Windows Release central-switch backend: the per-frame checked mode is folded into the switch
 // index, so an unbudgeted frame reaches its handler with no mode test. Every opcode emits a
-// shared handler body plus two entry stubs: the unchecked case jumps straight in, the checked
-// case validates the raw opcode, charges once and then jumps in. The checked stub charges through
-// one tiny inline epoch admission and calls the shared helper only when a poll or a slow state
-// applies. Consecutive INTOP_CASE groups
+// shared handler body plus three entry stubs: the unchecked case jumps straight in, and each
+// checked case validates the raw opcode, charges once and then jumps in. There are two checked banks
+// selected by the per-frame mode offset: the ordinary bank calls the shared helper, the eligible
+// epoch bank runs the tiny inline admission first and falls back to the same helper. Neither
+// bank tests eligibility per opcode. Consecutive INTOP_CASE groups
 // still share the tail body because each stub jumps to its own label and falls through the next
 // stub chain, and only the checked stub charges.
 static_assert(INTOP_LAST > 0, "interpreter opcode count must be positive");
 static_assert((uint64_t)INTOP_LAST * 3 <= (uint64_t)UINT32_MAX, "interpreter switch index must fit in 32 bits");
 #define RUNECLR_SWITCH_CHECKED(x) ((uint32_t)(x) + (uint32_t)INTOP_LAST)
+#define RUNECLR_SWITCH_FAST(x) ((uint32_t)(x) + 2u * (uint32_t)INTOP_LAST)
 #define INTOP_CASE(x) \
     case (uint32_t)(x): goto RUNECLR_BODY_ ## x; \
     case RUNECLR_SWITCH_CHECKED(x): \
         if (opcode != (uint32_t)(x)) goto RUNECLR_INVALID_OPCODE; \
-        goto RUNECLR_SHARED_CHARGE; \
+        if (!RuneCLRChargeCallbackDeadlineSlow(runeclrFrameDeadline, pFrame, pThreadContext, opcode, runeclrDeadlineFrame, runeclrDeadlineBoundary)) \
+            goto RUNECLR_DENIED; \
+        goto RUNECLR_BODY_ ## x; \
+    case RUNECLR_SWITCH_FAST(x): \
+        if (opcode != (uint32_t)(x)) goto RUNECLR_INVALID_OPCODE; \
+        if (!RuneCLRChargeSwitchFast<(uint32_t)(x)>(runeclrFrameDeadline, pFrame, pThreadContext, opcode, runeclrDeadlineFrame, runeclrDeadlineBoundary)) \
+            goto RUNECLR_DENIED; \
+        goto RUNECLR_BODY_ ## x; \
     RUNECLR_BODY_ ## x:
 #define INTOP_DISPATCH(op) opcode = (uint32_t)(op); goto SWITCH_OPCODE
 #define INTOP_NEXT break
 #define RUNECLR_REFRESH_DEADLINE() do { \
     runeclrFrameDeadline = RuneCLRResolveCallbackDeadline(pFrame); \
-    runeclrModeOffset = runeclrFrameDeadline != nullptr ? (uint32_t)INTOP_LAST : 0u; \
-    runeclrChargeFastEligible = runeclrFrameDeadline != nullptr && runeclrFrameDeadline->FastChargeEligible(); \
-    _ASSERTE((runeclrModeOffset != 0) == (runeclrFrameDeadline != nullptr)); \
+    runeclrModeOffset = runeclrFrameDeadline == nullptr ? 0u : \
+        (runeclrFrameDeadline->FastChargeEligible() ? 2u * (uint32_t)INTOP_LAST : (uint32_t)INTOP_LAST); \
+    _ASSERTE(runeclrModeOffset == 0u || runeclrModeOffset == (uint32_t)INTOP_LAST || \
+             runeclrModeOffset == 2u * (uint32_t)INTOP_LAST); \
 } while (0)
 #else
 #define INTOP_CASE(x) case x:
@@ -1831,18 +1842,11 @@ void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFr
     bool runeclrDeadlineBoundary = true;
     // Per-frame checked mode, refreshed at every frame transition below and at MAIN_LOOP.
     RuneCLRDeadline* runeclrFrameDeadline = nullptr;
-#if RUNECLR_SWITCH_MODE_DISPATCH
-    // Per-frame eligibility for the inline epoch admission, derived from the same refresh and
-    // never re-evaluated per opcode.
-    bool runeclrChargeFastEligible = false;
-#endif
+
 #if RUNECLR_SWITCH_MODE_DISPATCH
     // 0 while the frame is unbudgeted, INTOP_LAST while it must charge. Added to the raw opcode
     // so the dispatch selects the checked or unchecked entry stub with no per-opcode test.
     uint32_t runeclrModeOffset = 0;
-    // Index handed to the central switch. The full dispatch recomputes it from the frame's mode;
-    // the post-charge leg re-enters the same switch with the raw opcode instead.
-    uint64_t runeclrDispatchIndex = 0;
 #endif
 
 #if USE_COMPUTED_GOTO
@@ -1870,13 +1874,11 @@ MAIN_LOOP:
 SWITCH_OPCODE:
             // Also covers debugger bypass dispatches that jump to this label.
 #if RUNECLR_SWITCH_MODE_DISPATCH
-            // Widened index: a raw opcode at or above INTOP_LAST can never wrap into the checked
-            // range, and the checked stubs validate the raw opcode before charging. Every full
-            // dispatch recomputes the frame's mode; the post-charge leg below re-enters this same
-            // switch with the raw index instead.
-            runeclrDispatchIndex = (uint64_t)(uint32_t)opcode + (uint64_t)runeclrModeOffset;
-DISPATCH_INDEX:
-            switch (runeclrDispatchIndex)
+            // Widened index over three banks: [0, K) is the unchecked body, [K, 2K) the ordinary
+            // checked entry (Clock, interval 1, unpublished configuration) and [2K, 3K) the
+            // eligible epoch entry. The 64-bit sum keeps any raw opcode from wrapping into
+            // another bank, and every checked case validates the raw opcode before charging.
+            switch ((uint64_t)(uint32_t)opcode + (uint64_t)runeclrModeOffset)
 #else
             RUNECLR_CALLBACK_DEADLINE_DISPATCH();
             switch (opcode)
@@ -5306,18 +5308,8 @@ do                                                                      \
                     INTOP_NEXT;
             }
 #if RUNECLR_SWITCH_MODE_DISPATCH
-            // Shared tails for the checked entry stubs. A normal handler ends with a break, which
-            // reaches this continue; the charge leg below is only entered from a checked case.
+            // Shared tails for the checked entry stubs. Normal fall-through never reaches them.
             continue;
-RUNECLR_SHARED_CHARGE:
-            if (!RuneCLRChargeShared(runeclrFrameDeadline, pFrame, pThreadContext, opcode,
-                                     runeclrDeadlineFrame, runeclrDeadlineBoundary, runeclrChargeFastEligible))
-                goto RUNECLR_DENIED;
-            // Re-enter the switch with the raw opcode so it lands on the unchecked case for the
-            // same opcode. The frame's budget offset is never modified, and the next ordinary
-            // dispatch recomputes the full index at SWITCH_OPCODE.
-            runeclrDispatchIndex = (uint64_t)(uint32_t)opcode;
-            goto DISPATCH_INDEX;
 RUNECLR_DENIED:
             pFrame->ip = ip;
             RuneCLRDeadlineTraceBit(0x4);
