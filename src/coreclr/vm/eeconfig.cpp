@@ -668,17 +668,36 @@ HRESULT EEConfig::sync()
 #if defined(FEATURE_INTERPRETER)
     if (fTieredCompilation)
     {
-        // Disable tiered compilation for interpreter testing. Tiered compilation and interpreter
-        // do not work well together currently.
-        LPWSTR pwzInterpreterMaybe;
-        IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_Interpreter, &pwzInterpreterMaybe));
-        if (pwzInterpreterMaybe && pwzInterpreterMaybe[0] != 0)
+        // RuneCLR experiment (opt-in, read once at EE startup). The knob only suppresses the forced
+        // disable below so a host can investigate interpreter + tiered compilation together:
+        //   runtimeconfig: "RuneCLR.AllowTieredCompilationWithInterpreter": true
+        //   environment:   DOTNET_RuneCLRAllowTieredCompilationWithInterpreter=1
+        // Precedence follows the existing knob rules in utilcode/configuration.cpp: an explicitly
+        // set DOTNET_ environment value wins, the runtimeconfig property is consulted only when
+        // that variable is unset, and otherwise the compiled default (0) applies. This knob never
+        // enables tiered compilation on its own.
+        // Scope: this block is reached only when tiered compilation is already on, so an explicit
+        // System.Runtime.TieredCompilation=false stays off and nothing here can enable tiering.
+        // The interpreter-required load context policy is unaffected (method.cpp keeps its own
+        // HasRequiredInterpreterPolicy exclusion).
+        bool allowWithInterpreter = Configuration::GetKnobBooleanValue(
+            W("RuneCLR.AllowTieredCompilationWithInterpreter"),
+            CLRConfig::EXTERNAL_RuneCLRAllowTieredCompilationWithInterpreter) != 0;
+
+        if (!allowWithInterpreter)
         {
-            fTieredCompilation = false;
-        }
-        else if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpMode) != 0)
-        {
-            fTieredCompilation = false;
+            // Disable tiered compilation for interpreter testing. Tiered compilation and interpreter
+            // do not work well together currently.
+            LPWSTR pwzInterpreterMaybe;
+            IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_Interpreter, &pwzInterpreterMaybe));
+            if (pwzInterpreterMaybe && pwzInterpreterMaybe[0] != 0)
+            {
+                fTieredCompilation = false;
+            }
+            else if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpMode) != 0)
+            {
+                fTieredCompilation = false;
+            }
         }
     }
 #endif
