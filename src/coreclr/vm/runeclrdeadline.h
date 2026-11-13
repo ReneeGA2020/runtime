@@ -336,6 +336,23 @@ public:
         return true;
     }
 
+    // Whether an ordinary opcode of this binder can use the inline epoch admission at all: a
+    // published epoch configuration whose poll interval leaves at least one non-polling opcode.
+    // Clock mode and interval 1 can never satisfy TryAdmitEpochFast, so a frame refreshes this
+    // once per transition and sends its opcodes straight to the shared helper instead of paying a
+    // failed attempt for every one of them.
+    //
+    // The read is the acquire publication performed by Configure, so a frame that observes a
+    // Configure in flight, an unresolved binder or the shared no-deadline marker stays fully
+    // checked and fails closed exactly as before.
+    FORCEINLINE bool FastChargeEligible() const noexcept
+    {
+        if (m_configState.load(std::memory_order_acquire) != RuneCLRDeadlineConfigured)
+            return false;
+
+        return m_epochMode && m_interval > 1;
+    }
+
     // Steady-state epoch admission for one ordinary opcode. It performs exactly the work
     // Check() would do when no boundary poll is due and the callback is live and owned by this
     // thread, and nothing else. It mutates no member before every guard has passed, so a false

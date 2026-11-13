@@ -1134,10 +1134,11 @@ static FORCEINLINE bool RuneCLRChargeCallbackDeadline(RuneCLRDeadline* deadline,
 template <uint32_t OPCODE>
 FORCEINLINE bool RuneCLRChargeSwitchOpcode(RuneCLRDeadline* deadline, InterpMethodContextFrame* frame,
                                            InterpThreadContext* threadContext, UINT32 opcode,
-                                           const void*& deadlineFrame, bool& deadlineBoundary)
+                                           const void*& deadlineFrame, bool& deadlineBoundary,
+                                           bool fastEligible)
 {
     constexpr bool safe = s_runeclrDeadlineOpcodeBytes.safe[OPCODE] != 0;
-    if (safe && !deadlineBoundary && deadlineFrame == frame && deadline->TryAdmitEpochFast(GetThread()))
+    if (fastEligible && safe && !deadlineBoundary && deadlineFrame == frame && deadline->TryAdmitEpochFast(GetThread()))
         return true;
 
     return RuneCLRChargeCallbackDeadlineSlow(deadline, frame, threadContext, opcode, deadlineFrame, deadlineBoundary);
@@ -1190,7 +1191,7 @@ static_assert((uint64_t)INTOP_LAST * 3 <= (uint64_t)UINT32_MAX, "interpreter swi
     case (uint32_t)(x): goto RUNECLR_BODY_ ## x; \
     case RUNECLR_SWITCH_CHECKED(x): \
         if (opcode != (uint32_t)(x)) goto RUNECLR_INVALID_OPCODE; \
-        if (!RuneCLRChargeSwitchOpcode<(uint32_t)(x)>(runeclrFrameDeadline, pFrame, pThreadContext, opcode, runeclrDeadlineFrame, runeclrDeadlineBoundary)) \
+        if (!RuneCLRChargeSwitchOpcode<(uint32_t)(x)>(runeclrFrameDeadline, pFrame, pThreadContext, opcode, runeclrDeadlineFrame, runeclrDeadlineBoundary, runeclrChargeFastEligible)) \
             goto RUNECLR_DENIED; \
         goto RUNECLR_BODY_ ## x; \
     RUNECLR_BODY_ ## x:
@@ -1199,6 +1200,7 @@ static_assert((uint64_t)INTOP_LAST * 3 <= (uint64_t)UINT32_MAX, "interpreter swi
 #define RUNECLR_REFRESH_DEADLINE() do { \
     runeclrFrameDeadline = RuneCLRResolveCallbackDeadline(pFrame); \
     runeclrModeOffset = runeclrFrameDeadline != nullptr ? (uint32_t)INTOP_LAST : 0u; \
+    runeclrChargeFastEligible = runeclrFrameDeadline != nullptr && runeclrFrameDeadline->FastChargeEligible(); \
     _ASSERTE((runeclrModeOffset != 0) == (runeclrFrameDeadline != nullptr)); \
 } while (0)
 #else
@@ -1833,6 +1835,11 @@ void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFr
     bool runeclrDeadlineBoundary = true;
     // Per-frame checked mode, refreshed at every frame transition below and at MAIN_LOOP.
     RuneCLRDeadline* runeclrFrameDeadline = nullptr;
+#if RUNECLR_SWITCH_MODE_DISPATCH
+    // Per-frame eligibility for the inline epoch admission, derived from the same refresh and
+    // never re-evaluated per opcode.
+    bool runeclrChargeFastEligible = false;
+#endif
 #if RUNECLR_SWITCH_MODE_DISPATCH
     // 0 while the frame is unbudgeted, INTOP_LAST while it must charge. Added to the raw opcode
     // so the dispatch selects the checked or unchecked entry stub with no per-opcode test.
