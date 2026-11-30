@@ -77,6 +77,48 @@ provide the Debug-only interpreter dump/list diagnostics, so this record does
 not independently prove per-method interpreted entry. It makes no iOS,
 physical-device, mobile, R2R composition or performance claim.
 
+## 2026-11-30 upstream sync
+
+The 2026-11-30 merge advanced the Microsoft upstream pin from
+`a33eebbe8e6cc76c22f30ac9b9f166ac6469d088` to
+`a98255703acacc4c73441dd5ad52302779fb01e7` at merge commit
+`1d4db35a3872abaae4581779a506ba98cf77ecb1` (parent
+`01cecc2a1af0bdca86a7e5e16780633fecf6e208`, which adds the
+System.Text.Json collectible-accessor integration). The upstream range is
+327 commits.
+
+The only content conflict was `src/coreclr/inc/jiteeversionguid.h` because
+both sides changed the JIT-EE interface; the merged interface uses the new
+GUID `414537f7-722d-4782-a5c9-0d06cadf7a78`. A follow-up build fix
+`3b16a27b3df` removes the ineffective `FORCEINLINE` hint from
+`ExecuteInterpretedMethodBody`: the local callback-deadline reset pushed
+LTCG past the force-inline budget, and C4714 is treated as an error.
+
+Windows x64 Release verification on the merged source:
+
+- `./build.cmd -subset clr+libs -configuration Release -arch x64 -clrinterpreter`:
+  0 warnings, 0 errors.
+- `src/tests/build.cmd -arch x64 release GenerateLayoutOnly`: Core_Root
+  generated; coreclr, clrinterpreter, clrjit and System.Private.CoreLib
+  hashes matched the private testhost layout.
+- `RuneCLR.Runtime.Tests`: **157/157** ordinary and **157/157** with
+  `--require-interpreter`; the required lane reported
+  `SESSION_EXECUTION_POLICY required-interpreter version=1`.
+- `RuneCLR.ReflectionPolicy.Tests --require-private-runtime`: PASS,
+  `cases=123`.
+- `RuneCLR.SampleHost --collect`: three contexts collected; the late-built
+  map collected in both ordinary and required lanes.
+- Upstream `JIT/interpreter/InterpreterTester`: Expected 100 / Actual 100,
+  PASSED.
+- Session-origin fixed lane (`--expect-fixed --require-origin` with the
+  origin-scan switch enabled): `fixedModeObserved=true`,
+  capability `1`.
+
+This is Windows x64 Release compatibility evidence only. Release does not
+provide the Debug-only interpreter dump/list diagnostics, so this record does
+not independently prove per-method interpreted entry. It makes no iOS,
+physical-device, mobile, R2R composition or performance claim.
+
 ## Cadence
 
 Merge Microsoft upstream **every two weeks, Monday 10:00 Asia/Shanghai**. The
