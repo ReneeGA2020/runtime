@@ -2079,7 +2079,7 @@ static InterpThreadContext* GetInterpThreadContext()
 void DebuggerTraceCall(void* returnAddr, void* thunkDataMaybe);
 #endif
 
-FORCEINLINE static void* ExecuteInterpretedMethodBody(
+static void* ExecuteInterpretedMethodBody(
     TransitionBlock* pTransitionBlock,
     TADDR byteCodeAddr,
     void* retBuff,
