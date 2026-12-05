@@ -931,8 +931,31 @@ static FORCEINLINE bool RuneCLRIsBatchSafeOpcode(UINT32 opcode)
     }
 }
 
+static FORCEINLINE bool RuneCLRChargeDeadlineInline(RuneCLRInstructionMeter* meter, InterpMethodContextFrame* frame,
+                                                    InterpThreadContext* threadContext, RuneCLRBatchState& batch,
+                                                    UINT32 opcode, const void*& deadlineFrame, bool& deadlineBoundary)
+{
+    if (meter->Deadline().Enabled() && (threadContext->runeclrCleanupOwner != meter || meter->PhaseInline() == 0))
+    {
+        bool boundary = deadlineBoundary || deadlineFrame != frame || !RuneCLRIsBatchSafeOpcode(opcode);
+        deadlineFrame = frame;
+        deadlineBoundary = !RuneCLRIsBatchSafeOpcode(opcode);
+        if (!meter->CheckDeadlineInline(GetThread(), boundary)) return false;
+    }
+    if (meter->BatchInterval() != 0 && threadContext->runeclrCleanupOwner != meter && RuneCLRIsBatchSafeOpcode(opcode))
+        return batch.Admit(meter, frame, frame->startIp);
+    batch.FlushInline();
+    if (!meter->IsTerminalPrototype())
+        meter->Charge();
+    else if (meter->PhaseInline() != 0 && threadContext->runeclrCleanupOwner == meter)
+        return meter->TryChargeCleanup();
+    else
+        return meter->ChargeExecutionInline();
+    return true;
+}
+
 static FORCEINLINE bool RuneCLRChargeCurrentInstruction(InterpMethodContextFrame* frame, InterpThreadContext* threadContext,
-                                                       RuneCLRBatchState& batch, UINT32 opcode)
+                                                       RuneCLRBatchState& batch, UINT32 opcode, const void*& deadlineFrame, bool& deadlineBoundary)
 {
     LIMITED_METHOD_CONTRACT;
     MethodDesc* method = frame->startIp->Method->methodHnd;
@@ -942,6 +965,15 @@ static FORCEINLINE bool RuneCLRChargeCurrentInstruction(InterpMethodContextFrame
         RuneCLRInstructionMeter* meter = binder->GetRuneCLRInstructionMeter();
         if (meter != nullptr)
         {
+            if (meter->InlineDeadlineDispatch() && meter->Deadline().Enabled())
+                return RuneCLRChargeDeadlineInline(meter, frame, threadContext, batch, opcode, deadlineFrame, deadlineBoundary);
+            if (meter->Deadline().Enabled() && (threadContext->runeclrCleanupOwner != meter || !meter->IsTerminated()))
+            {
+                bool boundary = deadlineBoundary || deadlineFrame != frame || !RuneCLRIsBatchSafeOpcode(opcode);
+                deadlineFrame = frame;
+                deadlineBoundary = !RuneCLRIsBatchSafeOpcode(opcode);
+                if (!meter->CheckDeadline(GetThread(), boundary)) return false;
+            }
             if (meter->BatchInterval() != 0 && threadContext->runeclrCleanupOwner != meter && RuneCLRIsBatchSafeOpcode(opcode))
                 return batch.Admit(meter, frame, frame->startIp);
             batch.Flush();
@@ -961,7 +993,7 @@ static FORCEINLINE bool RuneCLRChargeCurrentInstruction(InterpMethodContextFrame
 // Only an actual EH finally/fault invocation may abandon its remaining author
 // cleanup using the normal native funclet return; callbacks do not gain that exit.
 #define RUNECLR_CHARGE_DISPATCH() do { \
-    if (!RuneCLRChargeCurrentInstruction(pFrame, pThreadContext, runeclrBatch, opcode)) { \
+    if (!RuneCLRChargeCurrentInstruction(pFrame, pThreadContext, runeclrBatch, opcode, runeclrDeadlineFrame, runeclrDeadlineBoundary)) { \
         pFrame->ip = ip; \
         if (pExceptionClauseArgs != nullptr && pExceptionClauseArgs->isCleanup) \
             goto RUNECLR_ABANDON_CLEANUP; \
@@ -1536,6 +1568,8 @@ void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFr
     TADDR resumeIP = 0;
     InterpMethodContextFrame* const runeclrInvocationFrame = pFrame;
     RuneCLRBatchState runeclrBatch;
+    const void* runeclrDeadlineFrame = nullptr;
+    bool runeclrDeadlineBoundary = true;
 
 #if defined(HOST_AMD64) && defined(HOST_WINDOWS)
     pInterpreterFrame->SetInterpExecMethodSSP((TADDR)_rdsspq());

@@ -11,6 +11,11 @@
       <method name="RuneCLR_GetInstructionMeterExecuted" />
       <method name="RuneCLR_GetInstructionMeterExhausted" />
       <method name="RuneCLR_CreateTerminalPrototype" />
+      <method name="RuneCLR_GetCallbackDeadlineVersion" />
+      <method name="RuneCLR_CreateCallbackDeadline" />
+      <method name="RuneCLR_BeginCallbackDeadline" />
+      <method name="RuneCLR_EndCallbackDeadline" />
+      <method name="RuneCLR_QueryCallbackDeadline" />
       <method name="RuneCLR_GetTerminalPrototypeVersion" />
       <method name="RuneCLR_GetTerminalPrototypeIsTerminated" />
       <method name="RuneCLR_GetTerminalPrototypeReason" />
