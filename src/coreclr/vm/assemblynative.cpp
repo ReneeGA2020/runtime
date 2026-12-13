@@ -1297,6 +1297,23 @@ extern "C" INT_PTR QCALLTYPE AssemblyNative_InitializeInterpreterRequiredLoadCon
     return result;
 }
 
+extern "C" INT32 QCALLTYPE AssemblyNative_RuneCLREnableEnvironmentGuardV1(INT_PTR ptrNativeAssemblyBinder, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+    INT32 version = 0;
+    BEGIN_QCALL;
+#ifdef FEATURE_INTERPRETER
+    AssemblyBinder* binder = reinterpret_cast<AssemblyBinder*>(ptrNativeAssemblyBinder);
+    if (binder != nullptr && binder->RuneCLRRequiresInterpreter())
+    {
+        binder->EnableRuneCLREnvironmentGuard();
+        version = 1;
+    }
+#endif
+    END_QCALL;
+    return version;
+}
+
 extern "C" INT32 QCALLTYPE AssemblyNative_RuneCLRGetExecutionPolicyVersion(QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;

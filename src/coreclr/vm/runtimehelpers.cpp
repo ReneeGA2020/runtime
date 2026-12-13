@@ -155,6 +155,7 @@ static const Entry s_RuntimeHelpers[] =
     DllImportEntry(AssemblyNative_LoadFromStream)
     DllImportEntry(AssemblyNative_PrepareForAssemblyLoadContextRelease)
     DllImportEntry(AssemblyNative_RuneCLRDeadline)
+    DllImportEntry(AssemblyNative_RuneCLREnableEnvironmentGuardV1)
     DllImportEntry(AssemblyNative_RuneCLRGetExecutionPolicy)
     DllImportEntry(AssemblyNative_RuneCLRGetExecutionPolicyVersion)
     DllImportEntry(AssemblyNative_TraceAssemblyLoadFromResolveHandlerInvoked)

@@ -303,6 +303,8 @@ DEFINE_METASIG_T(IM(PtrSByt_Int_Int_Encoding_RetVoid, P(B) i i C(ENCODING), v))
 DEFINE_METASIG(IM(PtrChar_Int_RetVoid, P(u) i, v))
 DEFINE_METASIG(IM(PtrSByt_Int_RetVoid, P(B) i, v))
 
+DEFINE_METASIG(SM(Str_RetStr, s, s))
+DEFINE_METASIG(SM(RetStr, _, s))
 DEFINE_METASIG(SM(ArrChar_RetStr, a(u), s))
 DEFINE_METASIG(SM(ArrChar_Int_Int_RetStr, a(u) i i, s))
 DEFINE_METASIG(SM(Char_Int_RetStr, u i, s))

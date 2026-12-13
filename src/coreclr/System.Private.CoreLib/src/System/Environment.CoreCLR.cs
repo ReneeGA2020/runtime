@@ -12,6 +12,13 @@ namespace System
 {
     public static partial class Environment
     {
+        // Private signature-compatible targets for guarded Required callers.
+        private static string RuneCLR_DenyVariable(string variable) =>
+            throw new UnauthorizedAccessException("Environment access denied.");
+
+        private static string RuneCLR_DenyMachine() =>
+            throw new UnauthorizedAccessException("Environment access denied.");
+
         public static int CurrentManagedThreadId
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

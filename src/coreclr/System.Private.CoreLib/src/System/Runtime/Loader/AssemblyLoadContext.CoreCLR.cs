@@ -108,6 +108,23 @@ namespace System.Runtime.Loader
         [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "AssemblyNative_RuneCLRDeadline")]
         private static partial long RuneCLR_DeadlineNative(IntPtr binder, int operation, long value, int interval);
 
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "AssemblyNative_RuneCLREnableEnvironmentGuardV1")]
+        private static partial int RuneCLR_EnableEnvironmentGuardNative(IntPtr binder);
+
+        private int RuneCLR_EnableEnvironmentGuardV1()
+        {
+            lock (_unloadLock)
+            {
+                VerifyIsAlive();
+                if (RuneCLRPolicySession is null)
+                    return 0;
+                int version = RuneCLR_EnableEnvironmentGuardNative(_nativeAssemblyLoadContext);
+                GC.KeepAlive(this);
+                return version;
+            }
+        }
+
         private int RuneCLR_GetExecutionPolicy()
         {
             lock (_unloadLock)

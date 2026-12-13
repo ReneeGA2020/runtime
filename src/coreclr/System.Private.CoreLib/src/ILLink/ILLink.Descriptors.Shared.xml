@@ -10,6 +10,7 @@
       <!-- Private RuneCLR experiment bridge, invoked by trusted host reflection. -->
       <method name="RuneCLR_CreateInterpreterRequired" />
       <method name="RuneCLR_GetExecutionPolicyVersion" />
+      <method name="RuneCLR_EnableEnvironmentGuardV1" />
       <method name="RuneCLR_GetExecutionPolicy" />
       <method name="RuneCLR_GetCallbackDeadlineVersion" />
       <method name="RuneCLR_GetCallbackDeadlineCapabilities" />

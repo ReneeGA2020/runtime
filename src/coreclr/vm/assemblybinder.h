@@ -33,6 +33,11 @@ public:
     /// </summary>
     virtual bool IsDefault() = 0;
 
+    // Enabled once by the trusted host before author admission. Keep enforcing
+    // for the lifetime of this binder, including escaped delegates and teardown.
+    void EnableRuneCLREnvironmentGuard() { m_runeCLREnvironmentGuard = TRUE; }
+    bool HasRuneCLREnvironmentGuard() const { return m_runeCLREnvironmentGuard != FALSE; }
+
     // Private RuneCLR experiment: assigned before the binder can load any module.
     // No setter and no process-wide metadata registry.
     bool RuneCLRRequiresInterpreter() const { return m_runeCLRInterpreterRequired; }
@@ -77,6 +82,7 @@ protected:
     }
 
 private:
+    Volatile<BOOL> m_runeCLREnvironmentGuard{FALSE};
     const bool m_runeCLRInterpreterRequired;
 
 #ifdef FEATURE_READYTORUN

@@ -5332,10 +5332,32 @@ void CEEInfo::getCallInfo(
 #endif // STUB_DISPATCH_PORTABLE
     }
 
-    pResult->hMethod = CORINFO_METHOD_HANDLE(pTargetMD);
-
-    pResult->accessAllowed = CORINFO_ACCESS_ALLOWED;
     MethodDesc* callerMethod = GetMethod(callerHandle);
+#ifdef FEATURE_INTERPRETER
+    // Both direct calls and ldftn (including the interpreter delegate ctor
+    // optimization) consume hMethod. Keep the original token and pMD for
+    // visibility checks. Only the executed target throws, never compilation.
+    Module* definition = callerMethod->GetModule();
+    if (definition->IsCollectible() && pTargetMD->IsStatic())
+    {
+        AssemblyBinder* binder = definition->GetPEAssembly()->GetAssemblyBinder();
+        if (binder != nullptr && binder->HasRuneCLREnvironmentGuard() &&
+            CoreLibBinder::IsClass(pTargetMD->GetMethodTable(), CLASS__ENVIRONMENT))
+        {
+            if (pTargetMD == CoreLibBinder::GetMethod(METHOD__ENVIRONMENT__GET_VARIABLE))
+                pTargetMD = CoreLibBinder::GetMethod(METHOD__ENVIRONMENT__DENY_VARIABLE);
+            else if (pTargetMD == CoreLibBinder::GetMethod(METHOD__ENVIRONMENT__MACHINE_NAME))
+                pTargetMD = CoreLibBinder::GetMethod(METHOD__ENVIRONMENT__DENY_MACHINE);
+
+            // Both guarded methods are non-generic static direct calls.
+            if (pTargetMD != pMD && pResult->kind != CORINFO_CALL)
+                COMPlusThrow(kInvalidProgramException);
+        }
+    }
+#endif
+
+    pResult->hMethod = CORINFO_METHOD_HANDLE(pTargetMD);
+    pResult->accessAllowed = CORINFO_ACCESS_ALLOWED;
     if ((flags & CORINFO_CALLINFO_SECURITYCHECKS)
         && RequiresAccessCheck(pResolvedToken->tokenScope))
     {
