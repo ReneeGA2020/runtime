@@ -119,6 +119,56 @@ provide the Debug-only interpreter dump/list diagnostics, so this record does
 not independently prove per-method interpreted entry. It makes no iOS,
 physical-device, mobile, R2R composition or performance claim.
 
+## 2026-12-14 upstream sync
+
+The 2026-12-14 merge advanced the Microsoft upstream pin from
+`a98255703acacc4c73441dd5ad52302779fb01e7` to
+`380a23271da7812ac652e0e76300b7141e86066b` at merge commit
+`caf888ee0d4` (parent `9051d030841`, which adds the opt-in
+Environment-read guard for Required binders). The upstream range is
+228 commits.
+
+Conflicts and integration fixes:
+
+- `src/coreclr/inc/jiteeversionguid.h`: both sides changed the JIT-EE
+  interface; the merged interface uses the new GUID
+  `3bbdd3fd-a4dd-45e5-86b4-2eae5b049c1c`.
+- `RuntimeAssembly.cs`: upstream renamed the inner QCall from
+  `InternalLoad` to `Load`; the local
+  `RuneCLRReflectionPolicy.TrustedResolutionDepth` wrapper now calls
+  `Load` and still restores the depth in `finally`.
+- `src/coreclr/vm/runtimehelpers.cpp`: upstream removed
+  `AssemblyNative_InternalLoad` and
+  `AssemblyNative_InternalTryGetRawMetadata` and added
+  `AssemblyNative_Load`. The local interpreter-policy, environment-guard
+  and reflection-policy entries were retained at their sorted positions.
+
+Windows x64 Release verification on the merged source:
+
+- `./build.cmd -subset clr+libs -configuration Release -arch x64 -clrinterpreter`:
+  0 errors; 6 NuGet audit warnings for the upstream-pinned MsQuic 2.6.4
+  package (NU1903/NU1904), not source warnings.
+- `src/tests/build.cmd -arch x64 release GenerateLayoutOnly`: Core_Root
+  generated; coreclr, clrinterpreter, clrjit and System.Private.CoreLib
+  hashes matched the private testhost layout.
+- `RuneCLR.Runtime.Tests`: **157/157** ordinary and **157/157** with
+  `--require-interpreter`; the required lane reported
+  `SESSION_EXECUTION_POLICY required-interpreter version=1`.
+- `RuneCLR.ReflectionPolicy.Tests --require-private-runtime`: PASS,
+  `cases=123`.
+- `RuneCLR.SampleHost --collect`: three contexts collected; the late-built
+  map collected in both ordinary and required lanes.
+- Upstream `JIT/interpreter/InterpreterTester`: Expected 100 / Actual 100,
+  PASSED.
+- Session-origin fixed lane (`--expect-fixed --require-origin` with the
+  origin-scan switch enabled): `fixedModeObserved=true`,
+  capability `1`.
+
+This is Windows x64 Release compatibility evidence only. Release does not
+provide the Debug-only interpreter dump/list diagnostics, so this record does
+not independently prove per-method interpreted entry. It makes no iOS,
+physical-device, mobile, R2R composition or performance claim.
+
 ## Cadence
 
 Merge Microsoft upstream **every two weeks, Monday 10:00 Asia/Shanghai**. The
