@@ -33,7 +33,7 @@
 #include "../binder/inc/bindertracing.h"
 #include "../binder/inc/defaultassemblybinder.h"
 
-extern "C" void QCALLTYPE AssemblyNative_InternalLoad(NativeAssemblyNameParts* pAssemblyNameParts,
+extern "C" void QCALLTYPE AssemblyNative_Load(NativeAssemblyNameParts* pAssemblyNameParts,
                                                       QCall::ObjectHandleOnStack requestingAssembly,
                                                       QCall::StackCrawlMarkHandle stackMark,
                                                       BOOL fThrowOnFileNotFound,
@@ -1642,7 +1642,7 @@ extern "C" INT_PTR QCALLTYPE AssemblyNative_GetLoadContextForAssembly(QCall::Ass
 }
 
 // static
-extern "C" BOOL QCALLTYPE AssemblyNative_InternalTryGetRawMetadata(
+extern "C" BOOL QCALLTYPE AssemblyNative_TryGetRawMetadata(
     QCall::AssemblyHandle assembly,
     UINT8 **blobRef,
     INT32 *lengthRef,

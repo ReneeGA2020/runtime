@@ -478,6 +478,7 @@ PCODE MethodDesc::PublishPrecompiledCode(PrepareCodeConfig* pConfig, PCODE pCode
         {
             _ASSERTE(!pConfig->GetCodeVersion().IsFinalTier());
             pConfig->SetShouldCountCalls();
+            pConfig->SetLoadedPrecompiledCode();
         }
 #endif
 
@@ -1222,6 +1223,7 @@ PrepareCodeConfig::PrepareCodeConfig(NativeCodeVersion codeVersion, BOOL needsMu
 #endif
 #ifdef FEATURE_TIERED_COMPILATION
     m_shouldCountCalls(false),
+    m_loadedPrecompiledCode(false),
 #endif
     m_jitSwitchedToMinOpt(false)
 #ifdef FEATURE_TIERED_COMPILATION

@@ -180,7 +180,6 @@ namespace System.Reflection
             }
 
             ReadOnlySpan<ParameterInfo> parameters = method.GetParametersAsSpan();
-#if !MONO
             if (emitNew)
             {
                 Label allocateAndInvoke = il.DefineLabel();
@@ -210,7 +209,6 @@ namespace System.Reflection
                     il.MarkLabel(allocateAndInvoke);
                 }
             }
-#endif
             EmitLoadRefArguments(il, parameters);
             EmitCallAndReturnHandling(il, method, emitNew, backwardsCompat);
 
@@ -261,15 +259,10 @@ namespace System.Reflection
         private static void EmitCall(ILGenerator il, MethodBase method, bool emitNew, bool backwardsCompat)
         {
             // For CallStack reasons, don't inline target method.
-            // Mono interpreter does not support\need this.
             if (backwardsCompat && RuntimeFeature.IsDynamicCodeCompiled)
             {
-#if MONO
-                il.Emit(OpCodes.Call, Methods.DisableInline());
-#else
                 il.Emit(OpCodes.Call, Methods.NextCallReturnAddress());
                 il.Emit(OpCodes.Pop);
-#endif
             }
 
             // Invoke the method.
@@ -420,15 +413,9 @@ namespace System.Reflection
             public static MethodInfo Type_GetTypeFromHandle() =>
                 s_Type_GetTypeFromHandle ??= typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle), [typeof(RuntimeTypeHandle)])!;
 
-#if MONO
-            private static MethodInfo? s_DisableInline;
-            public static MethodInfo DisableInline() =>
-                s_DisableInline ??= typeof(System.Runtime.CompilerServices.JitHelpers).GetMethod(nameof(System.Runtime.CompilerServices.JitHelpers.DisableInline), BindingFlags.NonPublic | BindingFlags.Static)!;
-#else
             private static MethodInfo? s_NextCallReturnAddress;
             public static MethodInfo NextCallReturnAddress() =>
                 s_NextCallReturnAddress ??= typeof(StubHelpers.StubHelpers).GetMethod(nameof(StubHelpers.StubHelpers.NextCallReturnAddress), BindingFlags.NonPublic | BindingFlags.Static)!;
-#endif
         }
     }
 }
