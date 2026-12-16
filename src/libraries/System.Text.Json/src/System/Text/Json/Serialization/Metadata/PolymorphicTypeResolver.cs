@@ -150,12 +150,20 @@ namespace System.Text.Json.Serialization.Metadata
                         // Calculate (and cache the result) of the nearest ancestor for given runtime type.
                         // A `null` result denotes no matching ancestor type, we also cache that.
                         result = CalculateNearestAncestor(runtimeType);
-                        _typeToDiscriminatorId[runtimeType] = result;
+                        // A long-lived base contract must not retain a collectible runtime type.
+                        if (!JsonSerializerOptions.UseCollectibleTypeCache(runtimeType))
+                        {
+                            _typeToDiscriminatorId[runtimeType] = result;
+                        }
                         break;
                     case JsonUnknownDerivedTypeHandling.FallBackToBaseType:
                         // Recover the polymorphic contract (i.e. any type discriminators) for the base type, if it exists.
                         _typeToDiscriminatorId.TryGetValue(BaseType, out result);
-                        _typeToDiscriminatorId[runtimeType] = result;
+                        // A long-lived base contract must not retain a collectible runtime type.
+                        if (!JsonSerializerOptions.UseCollectibleTypeCache(runtimeType))
+                        {
+                            _typeToDiscriminatorId[runtimeType] = result;
+                        }
                         break;
 
                     case JsonUnknownDerivedTypeHandling.FailSerialization:

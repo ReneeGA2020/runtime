@@ -180,7 +180,11 @@ namespace System.Text.Json
 
             if (jsonTypeInfo?.Type != type)
             {
-                _lastTypeInfo = jsonTypeInfo = GetTypeInfoInternal(type, fallBackToNearestAncestorType: fallBackToNearestAncestorType);
+                jsonTypeInfo = GetTypeInfoInternal(type, fallBackToNearestAncestorType: fallBackToNearestAncestorType);
+                if (!UseCollectibleTypeCache(type) && !UseCollectibleTypeCache(jsonTypeInfo.Type))
+                {
+                    _lastTypeInfo = jsonTypeInfo;
+                }
             }
 
             return jsonTypeInfo;
@@ -221,6 +225,18 @@ namespace System.Text.Json
 
         private JsonTypeInfo? _objectTypeInfo;
 
+        // The host sets the process switch before using JSON. A collectible constructed
+        // type can have a non-collectible defining assembly.
+        internal static bool UseCollectibleTypeCache(Type type)
+        {
+#if NET
+            return type.IsCollectible &&
+                AppContext.TryGetSwitch("RuneCLR.EnableReflectionPolicy", out bool enabled) && enabled;
+#else
+            return false;
+#endif
+        }
+
         internal void ClearCaches()
         {
             _cachingContext?.Clear();
@@ -237,7 +253,11 @@ namespace System.Text.Json
         internal sealed class CachingContext
         {
             private readonly ConcurrentDictionary<Type, CacheEntry> _cache = new();
-#if !NET
+#if NET
+            // A contract can refer back to its Type. Dependent handles let both be
+            // collected together while preserving identity for callers holding the Type.
+            private ConditionalWeakTable<Type, CacheEntry>? _collectibleCache;
+#else
             private readonly Func<Type, CacheEntry> _cacheEntryFactory;
 #endif
 
@@ -266,7 +286,18 @@ namespace System.Text.Json
 
             public bool TryGetTypeInfo(Type type, [NotNullWhen(true)] out JsonTypeInfo? typeInfo)
             {
-                _cache.TryGetValue(type, out CacheEntry? entry);
+                CacheEntry? entry = null;
+#if NET
+                if (UseCollectibleTypeCache(type))
+                {
+                    Volatile.Read(ref _collectibleCache)?.TryGetValue(type, out entry);
+                }
+                else
+#endif
+                {
+                    _cache.TryGetValue(type, out entry);
+                }
+
                 typeInfo = entry?.TypeInfo;
                 return typeInfo is not null;
             }
@@ -274,11 +305,26 @@ namespace System.Text.Json
             public void Clear()
             {
                 _cache.Clear();
+#if NET
+                Volatile.Read(ref _collectibleCache)?.Clear();
+#endif
             }
 
             private CacheEntry GetOrAddCacheEntry(Type type)
             {
 #if NET
+                if (UseCollectibleTypeCache(type))
+                {
+                    var cache = Volatile.Read(ref _collectibleCache);
+                    if (cache is null)
+                    {
+                        cache = new();
+                        cache = Interlocked.CompareExchange(ref _collectibleCache, cache, null) ?? cache;
+                    }
+
+                    return cache.GetOrAdd(type, CreateCacheEntry, this);
+                }
+
                 return _cache.GetOrAdd(type, CreateCacheEntry, this);
 #else
                 return _cache.GetOrAdd(type, _cacheEntryFactory);

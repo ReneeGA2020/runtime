@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json.Serialization.Metadata;
@@ -84,12 +85,91 @@ namespace System.Text.Json.Serialization.Tests
             RemoteExecutor.Invoke(static () =>
             {
                 WeakReference[] references = Exercise(serialize: true, retain: false, useDefault: true);
-                // Overwrite Default's root-type fast slot with a stable type. Its live context
-                // dictionary must still own the earlier collectible metadata.
+                // Without the RuneCLR policy switch, Default retains the original
+                // strong cache even after its root-type slot is overwritten.
                 JsonSerializer.Serialize(42, JsonSerializerOptions.Default);
                 Collect();
                 Assert.All(references.Take(6), reference => Assert.True(reference.IsAlive));
             }).Dispose();
+        }
+
+        [ConditionalTheory(nameof(IsSupported))]
+        [InlineData(false)]
+        [InlineData(true)]
+        public static void RuneCLRDefaultAndEquivalentOptionsDoNotRootCollectibleContracts(bool equivalent)
+        {
+            RemoteExecutor.Invoke(static argument =>
+            {
+                JsonSerializerOptions defaults = JsonSerializerOptions.Default;
+                JsonSerializerOptions options = bool.Parse(argument) ? new(defaults) : defaults;
+                options.MakeReadOnly();
+                JsonTypeInfo stable = defaults.GetTypeInfo(typeof(int));
+                Assert.Same(stable, options.GetTypeInfo(typeof(int)));
+
+                for (int round = 0; round < 3; round++)
+                {
+                    WeakReference[] references = Exercise(serialize: true, retain: round == 0, useDefault: true,
+                        optionsOverride: options, nested: true);
+                    if (round == 0)
+                    {
+                        try
+                        {
+                            Collect();
+                            Assert.All(references, reference => Assert.True(reference.IsAlive));
+                        }
+                        finally
+                        {
+                            s_retained = null;
+                        }
+                    }
+
+                    Assert.True(WaitForCollection(references), Describe(references));
+                    Assert.Same(stable, options.GetTypeInfo(typeof(int)));
+                }
+
+                GC.KeepAlive(options);
+            }, equivalent.ToString(), RuneCLRPolicyOptions()).Dispose();
+        }
+
+        [ConditionalFact(nameof(IsSupported))]
+        public static void RuneCLRPolymorphicFallbackDoesNotRootCollectibleRuntimeType()
+        {
+            RemoteExecutor.Invoke(static () =>
+            {
+                for (int round = 0; round < 2; round++)
+                {
+                    WeakReference type = SerializeCollectibleSubtype();
+                    Assert.True(WaitForCollection(new[] { type }));
+                }
+            }, RuneCLRPolicyOptions()).Dispose();
+        }
+
+        private static RemoteInvokeOptions RuneCLRPolicyOptions() => new()
+        {
+            RuntimeConfigurationOptions = { ["RuneCLR.EnableReflectionPolicy"] = true }
+        };
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static WeakReference SerializeCollectibleSubtype()
+        {
+            AssemblyBuilder assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("CollectibleSubtype"), AssemblyBuilderAccess.RunAndCollect);
+            Type type = assembly.DefineDynamicModule("Module")
+                .DefineType("Subtype", TypeAttributes.Public, typeof(PolymorphicBase)).CreateType()!;
+            PolymorphicBase value = (PolymorphicBase)Activator.CreateInstance(type)!;
+            value.Value = 73;
+            Assert.Equal("{\"Value\":73}", JsonSerializer.Serialize(value));
+            return new WeakReference(type);
+        }
+
+        [JsonPolymorphic(UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FallBackToBaseType)]
+        [JsonDerivedType(typeof(RegisteredSubtype))]
+        public class PolymorphicBase
+        {
+            public int Value { get; set; }
+        }
+
+        public sealed class RegisteredSubtype : PolymorphicBase
+        {
         }
 
         [ConditionalFact(nameof(IsSupported))]
@@ -141,7 +221,8 @@ namespace System.Text.Json.Serialization.Tests
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static WeakReference[] Exercise(bool serialize, bool retain, bool useDefault)
+        private static WeakReference[] Exercise(bool serialize, bool retain, bool useDefault,
+            JsonSerializerOptions? optionsOverride = null, bool nested = false)
         {
             AssemblyLoadContext first = new("first", isCollectible: true);
             AssemblyLoadContext second = new("second", isCollectible: true);
@@ -158,10 +239,10 @@ namespace System.Text.Json.Serialization.Tests
             List<WeakReference> references = new() { new(first), new(second), new(at), new(bt), new(a), new(b) };
             if (serialize)
             {
-                JsonSerializerOptions options = useDefault ? JsonSerializerOptions.Default : new()
+                JsonSerializerOptions options = optionsOverride ?? (useDefault ? JsonSerializerOptions.Default : new()
                 {
                     TypeInfoResolver = new DefaultJsonTypeInfoResolver()
-                };
+                });
                 using Barrier barrier = new(4);
                 Task[] workers = Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(() =>
                 {
@@ -173,11 +254,31 @@ namespace System.Text.Json.Serialization.Tests
 
                 Type pairType = typeof(KeyValuePair<,>).MakeGenericType(at, bt);
                 object pair = Activator.CreateInstance(pairType, av, bv)!;
-                RoundTrip(pair, pairType, options);
+                if (nested)
+                {
+                    Type arrayType = pairType.MakeArrayType();
+                    Array array = Array.CreateInstance(pairType, 1);
+                    array.SetValue(pair, 0);
+                    Type listType = typeof(List<>).MakeGenericType(arrayType);
+                    var list = (System.Collections.IList)Activator.CreateInstance(listType)!;
+                    list.Add(array);
+                    pair = list;
+                    pairType = listType;
+                    references.Add(new WeakReference(listType));
+                }
+
+                RoundTrip(pair, pairType, ReferenceEquals(options, JsonSerializerOptions.Default) ? null : options);
                 JsonTypeInfo info = options.GetTypeInfo(pairType);
                 Assert.True(options.IsReadOnly);
                 Assert.Same(info, options.GetTypeInfo(pairType));
-                references.AddRange(new[] { new WeakReference(options), new(options.TypeInfoResolver!), new(info) });
+                if (optionsOverride is null)
+                {
+                    references.AddRange(new[] { new WeakReference(options), new(options.TypeInfoResolver!), new(info) });
+                }
+                else
+                {
+                    references.Add(new WeakReference(info));
+                }
                 if (retain)
                 {
                     s_retained = info;
@@ -189,7 +290,7 @@ namespace System.Text.Json.Serialization.Tests
             return references.ToArray();
         }
 
-        private static void RoundTrip(object value, Type type, JsonSerializerOptions options)
+        private static void RoundTrip(object value, Type type, JsonSerializerOptions? options)
         {
             string json = JsonSerializer.Serialize(value, type, options);
             object clone = JsonSerializer.Deserialize(json, type, options)!;
