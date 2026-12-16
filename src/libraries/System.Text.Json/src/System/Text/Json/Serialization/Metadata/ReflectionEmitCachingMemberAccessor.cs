@@ -10,14 +10,22 @@ namespace System.Text.Json.Serialization.Metadata
 {
     internal sealed partial class ReflectionEmitCachingMemberAccessor : MemberAccessor
     {
-        private readonly ReflectionEmitMemberAccessor _sourceAccessor;
+        private readonly MemberAccessor _sourceAccessor;
         private readonly Cache<(string id, Type declaringType, MemberInfo? member)> _cache;
 
         [RequiresDynamicCode(JsonSerializer.SerializationRequiresDynamicCodeMessage)]
         [RequiresUnreferencedCode(JsonSerializer.SerializationRequiresDynamicCodeMessage)]
         public ReflectionEmitCachingMemberAccessor()
         {
+            // RuneCLR sets this process switch at startup, before metadata warmup.
+            // A cached contract can be used both inside and outside an author scope.
+#if NET
+            _sourceAccessor = AppContext.TryGetSwitch("RuneCLR.EnableReflectionPolicy", out bool enabled) && enabled
+                ? new ReflectionMemberAccessor()
+                : new ReflectionEmitMemberAccessor();
+#else
             _sourceAccessor = new ReflectionEmitMemberAccessor();
+#endif
             _cache = new(slidingExpiration: TimeSpan.FromMilliseconds(1000), evictionInterval: TimeSpan.FromMilliseconds(200));
         }
 
@@ -32,7 +40,10 @@ namespace System.Text.Json.Serialization.Metadata
             // In particular, a constructed type can be collectible even when its assembly
             // is not, and a member inherited from a stable type can have a collectible ReflectedType.
             // Do not give these accessors a lifetime beyond their owning JsonTypeInfo.
-            if (key.declaringType.GetType() != typeof(object).GetType() ||
+            // Reflection invokers capture runtime metadata. Keep these delegates on the
+            // owning JsonTypeInfo only, even for metadata built before author setup.
+            if (_sourceAccessor is ReflectionMemberAccessor ||
+                key.declaringType.GetType() != typeof(object).GetType() ||
                 (key.member is not null && key.member.GetType().Assembly != typeof(MemberInfo).Assembly) ||
                 key.declaringType.IsCollectible ||
                 key.member?.IsCollectible == true ||
@@ -110,7 +121,7 @@ namespace System.Text.Json.Serialization.Metadata
         public override UnionTryGetValueAccessor<TUnion> CreateUnionTryGetValueAccessor<TUnion>(IReadOnlyList<KeyValuePair<Type, MethodInfo>> entries) =>
             // The chained accessor is built once per JsonTypeInfo<TUnion> during metadata
             // population, so an additional cache layer would not pay for itself; forward
-            // directly to the underlying emit-backed accessor.
+            // directly to the underlying accessor.
             _sourceAccessor.CreateUnionTryGetValueAccessor<TUnion>(entries);
     }
 }
