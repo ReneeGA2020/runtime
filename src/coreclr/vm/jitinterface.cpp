@@ -13673,8 +13673,8 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         }
     }
 
-    // If the interpreter was loaded, use it.
-    if (interpreterMgr->IsInterpreterLoaded())
+    // A required body can load the process-wide interpreter without opting other methods in.
+    if (interpreterMgr->IsInterpreterLoaded() && (requiresInterpreter || g_pConfig->EnableInterpreter()))
     {
         CInterpreterJitInfo interpreterJitInfo{ config, ftn, ILHeader, interpreterMgr };
         ret = UnsafeJitFunctionWorker(interpreterMgr, &interpreterJitInfo, nativeCodeVersion, pSizeOfCode);
