@@ -1297,6 +1297,26 @@ extern "C" INT_PTR QCALLTYPE AssemblyNative_InitializeInterpreterRequiredLoadCon
     return result;
 }
 
+// Only the private protected factory calls this, before publishing its collectible
+// context. The binder keeps its guard even after the managed policy retires.
+extern "C" INT32 QCALLTYPE AssemblyNative_RuneCLRPrepareProtectedJitV1(INT_PTR ptrNativeAssemblyBinder, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+    INT32 version = 0;
+    BEGIN_QCALL;
+#if defined(FEATURE_INTERPRETER) && defined(TARGET_AMD64) && (defined(TARGET_WINDOWS) || defined(TARGET_LINUX))
+    AssemblyBinder* binder = reinterpret_cast<AssemblyBinder*>(ptrNativeAssemblyBinder);
+    if (binder != nullptr && !binder->IsDefault() && !binder->RuneCLRRequiresInterpreter() &&
+        !g_pConfig->RuneCLRInterpretCollectible() && !g_pConfig->EnableInterpreter())
+    {
+        binder->EnableRuneCLREnvironmentGuard();
+        version = 1;
+    }
+#endif
+    END_QCALL;
+    return version;
+}
+
 extern "C" INT32 QCALLTYPE AssemblyNative_RuneCLREnableEnvironmentGuardV1(INT_PTR ptrNativeAssemblyBinder, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
@@ -1304,7 +1324,7 @@ extern "C" INT32 QCALLTYPE AssemblyNative_RuneCLREnableEnvironmentGuardV1(INT_PT
     BEGIN_QCALL;
 #ifdef FEATURE_INTERPRETER
     AssemblyBinder* binder = reinterpret_cast<AssemblyBinder*>(ptrNativeAssemblyBinder);
-    if (binder != nullptr && binder->RuneCLRRequiresInterpreter())
+    if (binder != nullptr && (binder->RuneCLRRequiresInterpreter() || binder->HasRuneCLREnvironmentGuard()))
     {
         binder->EnableRuneCLREnvironmentGuard();
         version = 1;

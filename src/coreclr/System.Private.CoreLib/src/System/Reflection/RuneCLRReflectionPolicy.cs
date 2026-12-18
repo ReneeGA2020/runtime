@@ -162,6 +162,8 @@ namespace System.Reflection
             Scope? scope = s_everEntered ? s_current.Value : null;
             Session? current = scope?.LoadSession();
             Session? attached = requested?.RuneCLRPolicySession;
+            if (attached is null && requested?.RuneCLR_IsProtectedJitV1() == true)
+                throw new InvalidOperationException("The protected author context has no admission policy.");
             if (current is not null && attached is not null && !ReferenceEquals(current, attached))
                 throw new InvalidOperationException("Assembly loads cannot cross UGC policy sessions.");
             // Resolver owned dependencies keep their normal binding context, but an

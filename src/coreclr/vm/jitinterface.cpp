@@ -7790,6 +7790,21 @@ CorInfoInline CEEInfo::canInline (CORINFO_METHOD_HANDLE hCaller,
     MethodDesc* pCaller = GetMethod(hCaller);
     MethodDesc* pCallee = GetMethod(hCallee);
 
+#ifdef FEATURE_INTERPRETER
+    // Preserve an actual author frame across trust boundaries. In particular,
+    // a trusted generic or delegate dispatcher must not absorb the author body.
+    if (pCallee->GetModule()->IsCollectible())
+    {
+        AssemblyBinder* owner = pCallee->GetModule()->GetPEAssembly()->GetAssemblyBinder();
+        if (owner != nullptr && owner->HasRuneCLREnvironmentGuard() &&
+            owner != pCaller->GetModule()->GetPEAssembly()->GetAssemblyBinder())
+        {
+            result = INLINE_FAIL;
+            szFailReason = "RuneCLR author context boundary";
+            goto exit;
+        }
+    }
+#endif
     if (pCallee->HasRequiredInterpreterPolicy())
     {
         result = INLINE_NEVER;
@@ -8176,6 +8191,19 @@ bool CEEInfo::canTailCall (CORINFO_METHOD_HANDLE hCaller,
     _ASSERTE(pCaller->GetModule());
     _ASSERTE(pCaller->GetModule()->GetClassLoader());
 
+#ifdef FEATURE_INTERPRETER
+    // The stack-origin guard must still see the defining author when the
+    // receiver is a trusted dispatcher, including indirect/explicit tail calls.
+    if (pCaller->GetModule()->IsCollectible())
+    {
+        AssemblyBinder* owner = pCaller->GetModule()->GetPEAssembly()->GetAssemblyBinder();
+        if (owner != nullptr && owner->HasRuneCLREnvironmentGuard())
+        {
+            szFailReason = "RuneCLR author frame required";
+            goto exit;
+        }
+    }
+#endif
     _ASSERTE((pExactCallee == NULL) || pExactCallee->GetModule());
     _ASSERTE((pExactCallee == NULL) || pExactCallee->GetModule()->GetClassLoader());
 

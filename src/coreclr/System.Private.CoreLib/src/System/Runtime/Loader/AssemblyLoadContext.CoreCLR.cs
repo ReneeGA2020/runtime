@@ -20,7 +20,8 @@ namespace System.Runtime.Loader
             lock (_unloadLock)
             {
                 VerifyIsAlive();
-                if (!IsCollectible || RuneCLR_GetExecutionPolicy() != 1 || RuneCLRPolicySession is not null)
+                if (!IsCollectible || RuneCLRPolicySession is not null ||
+                    (RuneCLR_GetExecutionPolicy() != 1 && !RuneCLR_IsProtectedJitV1()))
                     throw new InvalidOperationException("A UGC session requires a fresh interpreter-required context.");
                 s_runeCLRPolicySessions.Add(this, session);
             }
@@ -34,6 +35,36 @@ namespace System.Runtime.Loader
             if (RuneCLR_GetExecutionPolicyVersion() != 1)
                 throw new PlatformNotSupportedException("The runtime cannot create an interpreter-required load context.");
             return new RuneCLRInterpreterLoadContext(name, managedResolver);
+        }
+
+        // Ordinary collectible contexts never acquire this capability. A fresh
+        // controlled binder is prepared before the resolver can see an image.
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "AssemblyNative_RuneCLRPrepareProtectedJitV1")]
+        private static partial int RuneCLR_PrepareProtectedJitNative(IntPtr binder);
+
+        internal bool RuneCLR_IsProtectedJitV1() =>
+            this is RuneCLRInterpreterLoadContext { ProtectedJit: true };
+
+        private static AssemblyLoadContext? RuneCLR_CreateProtectedJitV1(
+            string name, Func<AssemblyLoadContext, AssemblyName, Assembly?> managedResolver)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            ArgumentNullException.ThrowIfNull(managedResolver);
+            var context = new RuneCLRInterpreterLoadContext(name, managedResolver, protectedJit: true);
+            try
+            {
+                if (RuneCLR_PrepareProtectedJitNative(context._nativeAssemblyLoadContext) == 1)
+                    return context;
+            }
+            catch (EntryPointNotFoundException) { }
+            catch
+            {
+                context.Unload();
+                throw;
+            }
+            context.Unload();
+            return null;
         }
 
         private static int RuneCLR_GetExecutionPolicyVersion() => RuneCLR_GetExecutionPolicyVersionNative();
@@ -140,10 +171,13 @@ namespace System.Runtime.Loader
         {
             private readonly Func<AssemblyLoadContext, AssemblyName, Assembly?> _managedResolver;
 
+            internal bool ProtectedJit { get; }
+
             internal RuneCLRInterpreterLoadContext(
-                string name, Func<AssemblyLoadContext, AssemblyName, Assembly?> managedResolver)
-                : base(false, true, name, requiresInterpreter: true)
+                string name, Func<AssemblyLoadContext, AssemblyName, Assembly?> managedResolver, bool protectedJit = false)
+                : base(false, true, name, requiresInterpreter: !protectedJit)
             {
+                ProtectedJit = protectedJit;
                 _managedResolver = managedResolver;
             }
 
@@ -157,7 +191,7 @@ namespace System.Runtime.Loader
             }
 
             protected override IntPtr LoadUnmanagedDll(string unmanagedDllName) =>
-                throw new NotSupportedException("Native libraries cannot be loaded through an interpreter-required context.");
+                throw new NotSupportedException("Native libraries cannot be loaded through a controlled author context.");
         }
 
         [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
