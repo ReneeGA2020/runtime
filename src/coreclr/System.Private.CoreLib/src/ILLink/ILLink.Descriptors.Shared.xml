@@ -9,6 +9,8 @@
     <type fullname="System.Runtime.Loader.AssemblyLoadContext">
       <!-- Private RuneCLR experiment bridge, invoked by trusted host reflection. -->
       <method name="RuneCLR_CreateInterpreterRequired" />
+      <method name="RuneCLR_CreateProtectedJitV1" />
+      <method name="RuneCLR_IsProtectedJitV1" />
       <method name="RuneCLR_GetExecutionPolicyVersion" />
       <method name="RuneCLR_EnableEnvironmentGuardV1" />
       <method name="RuneCLR_GetExecutionPolicy" />
