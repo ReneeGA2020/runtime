@@ -1304,7 +1304,7 @@ extern "C" INT32 QCALLTYPE AssemblyNative_RuneCLRPrepareProtectedJitV1(INT_PTR p
     QCALL_CONTRACT;
     INT32 version = 0;
     BEGIN_QCALL;
-#if defined(FEATURE_INTERPRETER) && defined(TARGET_AMD64) && (defined(TARGET_WINDOWS) || defined(TARGET_LINUX))
+#if defined(FEATURE_INTERPRETER) && ((defined(TARGET_AMD64) && !defined(TARGET_ANDROID) && (defined(TARGET_WINDOWS) || defined(TARGET_LINUX))) || (defined(TARGET_ARM64) && defined(TARGET_ANDROID)))
     AssemblyBinder* binder = reinterpret_cast<AssemblyBinder*>(ptrNativeAssemblyBinder);
     if (binder != nullptr && !binder->IsDefault() && !binder->RuneCLRRequiresInterpreter() &&
         !g_pConfig->RuneCLRInterpretCollectible() && !g_pConfig->EnableInterpreter())
