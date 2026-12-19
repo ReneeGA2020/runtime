@@ -186,6 +186,31 @@ The combined JIT-EE interface uses the new GUID
 `9e2350cc-9761-46b3-901c-15a8b493e529`, so its runtime and compiler artifacts
 must be built and distributed together.
 
+Windows x64 Release verification on merged source `53ed1e9090d`:
+
+- `./build.cmd -subset clr+libs -configuration Release -arch x64 -clrinterpreter -ci`:
+  0 errors; 6 existing NuGet audit warnings for upstream-pinned MsQuic 2.6.4
+  (NU1903/NU1904). The moved checkout required regenerating old absolute-path
+  CMake caches; this changed no product source.
+- Runtime, interpreter, JIT and CoreLib hashes matched both the private testhost
+  and the generated Core_Root. Native product version stamps identify the merge.
+- `RuneCLR.Runtime.Tests`: **164/164** ordinary and **164/164** with
+  `--require-interpreter`, including a map compiled after the host build.
+- `RuneCLR.ReflectionPolicy.Tests --require-private-runtime`: **123 cases** pass.
+- The separate `--environment-guard` and `--protected-jit` lanes pass, including
+  protected-JIT / required-interpreter / protected-JIT context collection.
+- The session-origin fixed lane reports `fixedModeObserved=true`,
+  `originScanCapability=1` and a permitted trusted host thread.
+- The sample host completes A-B-A and collects each context in both modes.
+- Upstream `JIT/interpreter` builds successfully; `InterpreterTester` exits 100.
+  Running its `Interpreter.dll` body with `DOTNET_Interpreter=RunInterpreterTests`
+  also exits 100 and prints `All tests passed successfully!`.
+- A probe against the built managed SuperPMI library confirms separate Wasm
+  and required-interpreter enum names and the combined flag dump.
+
+These are Windows x64 functional results. They do not establish Android,
+iOS, physical-device or performance acceptance.
+
 ## Cadence
 
 Merge Microsoft upstream **every two weeks, Monday 10:00 Asia/Shanghai**. The
