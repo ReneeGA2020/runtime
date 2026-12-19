@@ -169,6 +169,23 @@ provide the Debug-only interpreter dump/list diagnostics, so this record does
 not independently prove per-method interpreted entry. It makes no iOS,
 physical-device, mobile, R2R composition or performance claim.
 
+## 2026-12-19 upstream sync
+
+The 2026-12-19 merge advances the Microsoft upstream pin from
+`380a23271da7812ac652e0e76300b7141e86066b` to
+`426a7e17bb81f644e82046c37e278b89a7da34e2`, preserving the current
+RuneCLR development tip `04fd750ce316607f345db983f19a1e86c5d35b22`.
+The upstream range contains 175 commits.
+
+Upstream moved SuperPMI to managed C# implementations and deleted the native
+`methodcontext.cpp` and `spmidumphelper.cpp`. The deleted files stay deleted.
+The managed method-context dumper derives its flag names from `CorJitFlag`;
+the managed `SpmiDumpHelper` now also names RuneCLR `INTERPRET_REQUIRED` bit 34.
+Upstream `WASM_MANAGED_HELPER` retains bit 33 in all three flag definitions.
+The combined JIT-EE interface uses the new GUID
+`9e2350cc-9761-46b3-901c-15a8b493e529`, so its runtime and compiler artifacts
+must be built and distributed together.
+
 ## Cadence
 
 Merge Microsoft upstream **every two weeks, Monday 10:00 Asia/Shanghai**. The

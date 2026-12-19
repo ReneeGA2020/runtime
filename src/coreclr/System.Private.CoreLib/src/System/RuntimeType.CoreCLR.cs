@@ -4155,7 +4155,7 @@ namespace System
         {
             if (!Marshal.IsBuiltInComSupported)
             {
-                throw new NotSupportedException(SR.NotSupported_COM);
+                throw new PlatformNotSupportedException(SR.NotSupported_COM);
             }
 
             Debug.Assert(
