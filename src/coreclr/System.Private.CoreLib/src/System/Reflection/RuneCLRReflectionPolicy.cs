@@ -64,6 +64,7 @@ namespace System.Reflection
             // The one-owner result consumes the complete walk immediately.
             internal readonly bool HasMore => _next < (_owners?.Length ?? MaximumStackOrigins);
 
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal bool TryNext([NotNullWhen(true)] out AssemblyLoadContext? context)
             {
                 context = null;
@@ -253,10 +254,10 @@ namespace System.Reflection
 
         internal static void Check(MethodInfo method, object? receiver, object?[]? arguments)
         {
-            if (!HasScope)
+            if (!TryBeginCheck(out Session? first, out StackOrigins origins))
                 return;
             CheckMethodShape(method, receiver);
-            CheckMember(method, receiver, arguments, method.IsVirtual && !method.IsStatic ? 4 : 0);
+            CompleteCheck(method, receiver, arguments, method.IsVirtual && !method.IsStatic ? 4 : 0, first, origins);
         }
 
         private static void CheckMethodShape(MethodInfo method, object? receiver)
@@ -274,16 +275,18 @@ namespace System.Reflection
                 RefuseUnsupported("Reflected delegate invocation");
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static void CheckInvoker(MethodBase method, object? receiver, ReadOnlySpan<object?> arguments)
         {
-            if (TryBeginInvoker(out Session? first, out StackOrigins origins))
+            if (TryBeginCheck(out Session? first, out StackOrigins origins))
                 CheckActiveInvoker(method, receiver, arguments.ToArray(), first, origins);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static void CheckInvoker(MethodBase method, object? receiver, int count,
             object? arg1, object? arg2, object? arg3, object? arg4)
         {
-            if (!TryBeginInvoker(out Session? first, out StackOrigins origins))
+            if (!TryBeginCheck(out Session? first, out StackOrigins origins))
                 return;
             object?[] values = count switch
             {
@@ -297,9 +300,10 @@ namespace System.Reflection
             CheckActiveInvoker(method, receiver, values, first, origins);
         }
 
-        // Only for the runtime invokers. Carry the first actual owner in this call,
+        // Only for runtime reflection metadata and invokers. Carry the first actual owner in this call,
         // never across invocations. No user callback runs between lookup and demand.
-        private static bool TryBeginInvoker(out Session? first, out StackOrigins origins)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryBeginCheck(out Session? first, out StackOrigins origins)
         {
             first = null;
             origins = default;
@@ -334,14 +338,20 @@ namespace System.Reflection
             else
                 throw new NotSupportedException("Dynamic reflection targets are unsupported by the reflection policy.");
 
+            CompleteCheck(method, receiver, arguments, operation, first, origins);
+        }
+
+        private static void CompleteCheck(MemberInfo member, object? receiver, object?[]? arguments,
+            int operation, Session? first, StackOrigins origins)
+        {
             if (first is null)
             {
-                CheckMember(method, receiver, arguments, operation);
+                CheckMember(member, receiver, arguments, operation);
                 return;
             }
-            DemandOrigin(first, method, receiver, arguments, operation);
+            DemandOrigin(first, member, receiver, arguments, operation);
             if (origins.HasMore)
-                DemandStackOrigins(method, receiver, arguments, operation, ambient: null, origins);
+                DemandStackOrigins(member, receiver, arguments, operation, ambient: null, origins);
         }
 
         internal static void CheckConstructor(ConstructorInfo constructor, object? receiver, object?[]? arguments) =>
@@ -365,15 +375,18 @@ namespace System.Reflection
 
         internal static void CheckPropertySetter(MethodInfo setter, object? receiver, object? value)
         {
-            if (HasScope)
-                Check(setter, receiver, new object?[] { value });
+            if (!TryBeginCheck(out Session? first, out StackOrigins origins))
+                return;
+            CheckMethodShape(setter, receiver);
+            CompleteCheck(setter, receiver, new object?[] { value },
+                setter.IsVirtual && !setter.IsStatic ? 4 : 0, first, origins);
         }
 
         internal static void CheckField(FieldInfo field, object? receiver, object? value, bool write)
         {
-            if (!HasScope)
+            if (!TryBeginCheck(out Session? first, out StackOrigins origins))
                 return;
-            CheckMember(field, receiver, write ? new object?[] { value } : null, write ? 3 : 2);
+            CompleteCheck(field, receiver, write ? new object?[] { value } : null, write ? 3 : 2, first, origins);
         }
 
         internal static void RefuseDirectFieldAccess()
