@@ -1557,26 +1557,25 @@ static StackWalkAction RuneCLRStackOriginCallback(CrawlFrame* pCf, void* pData)
     return SWA_CONTINUE;
 }
 
-// Private session-origin experiment: hand the managed AssemblyLoadContext of the
-// skip-th innermost distinct non-default binder executing on this thread to managed
-// code as a GC reference, so no raw handle value crosses the boundary. skip == -1
-// probes availability without walking. Returns 1 when the walk was incomplete
-// because more distinct owners exist than the fixed contract allows.
+// Non-negative indices select the skip-th innermost distinct non-default
+// context. -1 probes availability, -3 requests all contexts from one walk.
+// Only GC references cross the managed boundary. Unknown negative indices
+// have the legacy availability-probe behavior.
 extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 skip, QCall::ObjectHandleOnStack retContext, QCallExceptionStatus* qcallError)
 {
     QCALL_CONTRACT;
 
-    // 0 = complete walk, 1 = more distinct owners than the contract allows,
+    // 0 = indexed success or probe, 1 = more distinct owners than the contract allows,
     // 2 = the walk itself failed. Both failure codes make the policy fail closed.
     INT32 status = 0;
 
     BEGIN_QCALL;
 
-    // Optional counted first lookup. Older runtimes treat -2 like a probe
-    // (status 0); callers then use the original indexed API. A successful
-    // counted walk returns -(count + 1), including owners without a session.
-    const bool counted = skip == -2;
-    if (skip >= 0 || counted)
+    // -3 requests a complete snapshot. Older runtimes treat it as a probe
+    // (status 0), so managed code falls back to the indexed API.
+    // Success is -(count + 1), including owners without an attached session.
+    const bool captureAll = skip == -3;
+    if (skip >= 0 || captureAll)
     {
         // QCall bodies start preemptive. The crawl and the object handoff both require
         // cooperative mode, and this holder restores preemptive before END_QCALL.
@@ -1584,7 +1583,7 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
 
         RuneCLRStackOriginData origins;
         origins.count = 0;
-        origins.skip = counted ? 0 : skip;
+        origins.skip = captureAll ? 0 : skip;
         origins.selected = 0;
         origins.saturated = FALSE;
 
@@ -1604,7 +1603,31 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
                 status = 2;
         }
 
-        if (status == 0 && origins.selected != 0)
+        if (status == 0 && captureAll && origins.count > 1)
+        {
+            // Resolve every handle before allowing a GC. Only the multi-owner
+            // path allocates. Keep strong references solely for this operation.
+            OBJECTREF owners[RUNECLR_MAX_STACK_ORIGINS];
+            for (int i = 0; i < origins.count; i++)
+            {
+                owners[i] = ObjectFromHandle((OBJECTHANDLE)origins.handles[i]);
+                if (owners[i] == NULL)
+                {
+                    status = 2;
+                    break;
+                }
+            }
+            if (status == 0)
+            {
+                GCPROTECT_ARRAY_BEGIN(owners[0], origins.count);
+                PTRARRAYREF snapshot = (PTRARRAYREF)AllocateObjectArray(origins.count, g_pObjectClass);
+                for (int i = 0; i < origins.count; i++)
+                    snapshot->SetAt(i, owners[i]);
+                retContext.Set(snapshot);
+                GCPROTECT_END();
+            }
+        }
+        else if (status == 0 && origins.selected != 0)
         {
             OBJECTREF context = ObjectFromHandle((OBJECTHANDLE)origins.selected);
             if (context == NULL)
@@ -1617,7 +1640,7 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
                 retContext.Set(context);
             }
         }
-        if (counted && status == 0)
+        if (captureAll && status == 0)
             status = -(origins.count + 1);
     }
 

@@ -54,29 +54,77 @@ namespace System.Reflection
         private static bool SessionOriginScanActive =>
             s_sessionOriginScan && Volatile.Read(ref s_attachedSessions) != 0;
 
-        // Returns the skip-th distinct non-default load context executing on this thread.
-        // The runtime reports an incomplete walk instead of truncating an outer owner.
-        private static bool GetStackLoadContext(int skip, [NotNullWhen(true)] out AssemblyLoadContext? context)
+        // Stack-only state for a single policy check. A matching VM returns
+        // null, one context or a GC-tracked array in inner-to-outer order.
+        private ref struct StackOrigins
         {
-            // The runtime writes the managed reference into a plain local first; only a
-            // successfully materialised owner is copied out to the caller's slot.
-            AssemblyLoadContext? resolved = null;
-            int status = RuneCLR_GetStackLoadContextNative(skip, ObjectHandleOnStack.Create(ref resolved));
-            context = resolved;
-            if (status != 0)
-                throw new NotSupportedException(status == 1
-                    ? "Too many distinct non-default load contexts execute on this thread for the session-origin policy."
-                    : "The runtime could not inspect this thread for the session-origin policy.");
-            return context is not null;
+            private object[]? _owners;
+            private int _next;
+
+            // The one-owner result consumes the complete walk immediately.
+            internal readonly bool HasMore => _next < (_owners?.Length ?? MaximumStackOrigins);
+
+            internal bool TryNext([NotNullWhen(true)] out AssemblyLoadContext? context)
+            {
+                context = null;
+                if (_next == 0)
+                {
+                    // -1 probes the entry point, -2 is reserved for the earlier
+                    // counted lookup. -3 requests the complete snapshot.
+                    object? snapshot = null;
+                    int status = RuneCLR_GetStackLoadContextNative(-3, ObjectHandleOnStack.Create(ref snapshot));
+                    if (status == -1 && snapshot is null)
+                    {
+                        _next = MaximumStackOrigins;
+                        return false;
+                    }
+                    if (status == -2 && snapshot is AssemblyLoadContext only)
+                    {
+                        _next = MaximumStackOrigins;
+                        context = only;
+                        return true;
+                    }
+                    if (status < -2 && status >= -(MaximumStackOrigins + 1) &&
+                        snapshot is object[] owners && owners.Length == -status - 1)
+                    {
+                        _owners = owners;
+                    }
+                    else if (status != 0 || snapshot is not null)
+                    {
+                        throw WalkFailed(status);
+                    }
+                    // Legacy runtimes treat negative indices as availability
+                    // probes. Status zero must still perform the original walk.
+                }
+
+                if (_owners is not null)
+                {
+                    if (_next == _owners.Length)
+                        return false;
+                    context = _owners[_next++] as AssemblyLoadContext ?? throw WalkFailed(2);
+                    return true;
+                }
+
+                if (_next == MaximumStackOrigins)
+                    return false;
+                AssemblyLoadContext? resolved = null;
+                int indexedStatus = RuneCLR_GetStackLoadContextNative(_next++, ObjectHandleOnStack.Create(ref resolved));
+                if (indexedStatus != 0)
+                    throw WalkFailed(indexedStatus);
+                context = resolved;
+                return context is not null;
+            }
+
+            private static NotSupportedException WalkFailed(int status) => new NotSupportedException(status == 1
+                ? "Too many distinct non-default load contexts execute on this thread for the session-origin policy."
+                : "The runtime could not inspect this thread for the session-origin policy.");
         }
 
         private static void DemandStackOrigins(MemberInfo member, object? receiver, object?[]? arguments,
-            int operation, Scope? ambient, int start = 0)
+            int operation, Scope? ambient, StackOrigins origins = default)
         {
-            for (int skip = start; skip < MaximumStackOrigins; skip++)
+            while (origins.TryNext(out AssemblyLoadContext? context))
             {
-                if (!GetStackLoadContext(skip, out AssemblyLoadContext? context))
-                    return;
                 Session? session = context.RuneCLRPolicySession;
                 if (session is null || ambient?.Includes(session) == true)
                     continue;
@@ -104,10 +152,9 @@ namespace System.Reflection
 
         private static Session? StackSession(Session? origin)
         {
-            for (int skip = 0; skip < MaximumStackOrigins; skip++)
+            StackOrigins origins = default;
+            while (origins.TryNext(out AssemblyLoadContext? context))
             {
-                if (!GetStackLoadContext(skip, out AssemblyLoadContext? context))
-                    return origin;
                 Session? session = context.RuneCLRPolicySession;
                 if (session is null)
                     continue;
@@ -120,10 +167,9 @@ namespace System.Reflection
 
         private static bool HasStackOrigin()
         {
-            for (int skip = 0; skip < MaximumStackOrigins; skip++)
+            StackOrigins origins = default;
+            while (origins.TryNext(out AssemblyLoadContext? context))
             {
-                if (!GetStackLoadContext(skip, out AssemblyLoadContext? context))
-                    return false;
                 if (context.RuneCLRPolicySession is not null)
                     return true;
             }
@@ -230,14 +276,14 @@ namespace System.Reflection
 
         internal static void CheckInvoker(MethodBase method, object? receiver, ReadOnlySpan<object?> arguments)
         {
-            if (TryBeginInvoker(out Session? first, out int next))
-                CheckActiveInvoker(method, receiver, arguments.ToArray(), first, next);
+            if (TryBeginInvoker(out Session? first, out StackOrigins origins))
+                CheckActiveInvoker(method, receiver, arguments.ToArray(), first, origins);
         }
 
         internal static void CheckInvoker(MethodBase method, object? receiver, int count,
             object? arg1, object? arg2, object? arg3, object? arg4)
         {
-            if (!TryBeginInvoker(out Session? first, out int next))
+            if (!TryBeginInvoker(out Session? first, out StackOrigins origins))
                 return;
             object?[] values = count switch
             {
@@ -248,41 +294,22 @@ namespace System.Reflection
                 4 => new object?[] { arg1, arg2, arg3, arg4 },
                 _ => throw new ArgumentOutOfRangeException(nameof(count))
             };
-            CheckActiveInvoker(method, receiver, values, first, next);
+            CheckActiveInvoker(method, receiver, values, first, origins);
         }
 
         // Only for the runtime invokers. Carry the first actual owner in this call,
         // never across invocations. No user callback runs between lookup and demand.
-        private static bool TryBeginInvoker(out Session? first, out int next)
+        private static bool TryBeginInvoker(out Session? first, out StackOrigins origins)
         {
             first = null;
-            next = 0;
+            origins = default;
             if (!s_everEntered)
                 return false;
             if (s_current.Value is not null)
                 return true;
             if (!SessionOriginScanActive)
                 return false;
-            // The counted walk still inspects the full stack, including foreign
-            // contexts. Skip the terminal walk only for a proven single owner.
-            AssemblyLoadContext? context = null;
-            int status = RuneCLR_GetStackLoadContextNative(-2, ObjectHandleOnStack.Create(ref context));
-            if (status != 0)
-            {
-                if (status == -1 && context is null)
-                    return false;
-                if (status > -2 || status < -(MaximumStackOrigins + 1) || context is null)
-                    throw new NotSupportedException(status == 1
-                        ? "Too many distinct non-default load contexts execute on this thread for the session-origin policy."
-                        : "The runtime could not inspect this thread for the session-origin policy.");
-                next = status == -2 ? MaximumStackOrigins : 1;
-                first = context.RuneCLRPolicySession;
-                if (first is not null)
-                    return true;
-            }
-            // Status zero is the old native capability probe. Re-enumerate from
-            // index zero in that case. Multiple owners retain the indexed checks.
-            while (next < MaximumStackOrigins && GetStackLoadContext(next++, out context))
+            while (origins.TryNext(out AssemblyLoadContext? context))
             {
                 first = context.RuneCLRPolicySession;
                 if (first is not null)
@@ -292,7 +319,7 @@ namespace System.Reflection
         }
 
         private static void CheckActiveInvoker(MethodBase method, object? receiver, object?[] arguments,
-            Session? first, int next)
+            Session? first, StackOrigins origins)
         {
             if (method is DynamicMethod)
                 throw new NotSupportedException("Dynamic MethodInvoker invocation is unsupported while a reflection policy is active.");
@@ -313,8 +340,8 @@ namespace System.Reflection
                 return;
             }
             DemandOrigin(first, method, receiver, arguments, operation);
-            if (next < MaximumStackOrigins)
-                DemandStackOrigins(method, receiver, arguments, operation, ambient: null, start: next);
+            if (origins.HasMore)
+                DemandStackOrigins(method, receiver, arguments, operation, ambient: null, origins);
         }
 
         internal static void CheckConstructor(ConstructorInfo constructor, object? receiver, object?[]? arguments) =>
