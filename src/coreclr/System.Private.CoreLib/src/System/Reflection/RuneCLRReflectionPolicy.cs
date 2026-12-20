@@ -71,28 +71,34 @@ namespace System.Reflection
         }
 
         private static void DemandStackOrigins(MemberInfo member, object? receiver, object?[]? arguments,
-            int operation, Scope? ambient)
+            int operation, Scope? ambient, int start = 0)
         {
-            for (int skip = 0; skip < MaximumStackOrigins; skip++)
+            for (int skip = start; skip < MaximumStackOrigins; skip++)
             {
                 if (!GetStackLoadContext(skip, out AssemblyLoadContext? context))
                     return;
                 Session? session = context.RuneCLRPolicySession;
                 if (session is null || ambient?.Includes(session) == true)
                     continue;
-                // Enforcement state stays unreachable to author code on this path too.
-                GuardMember(member, member as Type ?? member.DeclaringType);
-                t_checking = true;
-                try
-                {
-                    session.Demand(member, receiver, arguments, operation);
-                    if (operation == 4)
-                        session.Demand(ResolveDispatch((MethodInfo)member, receiver), receiver, arguments, 0);
-                }
-                finally
-                {
-                    t_checking = false;
-                }
+                DemandOrigin(session, member, receiver, arguments, operation);
+            }
+        }
+
+        private static void DemandOrigin(Session session, MemberInfo member, object? receiver,
+            object?[]? arguments, int operation)
+        {
+            // Enforcement state stays unreachable to author code on this path too.
+            GuardMember(member, member as Type ?? member.DeclaringType);
+            t_checking = true;
+            try
+            {
+                session.Demand(member, receiver, arguments, operation);
+                if (operation == 4)
+                    session.Demand(ResolveDispatch((MethodInfo)member, receiver), receiver, arguments, 0);
+            }
+            finally
+            {
+                t_checking = false;
             }
         }
 
@@ -203,6 +209,12 @@ namespace System.Reflection
         {
             if (!HasScope)
                 return;
+            CheckMethodShape(method, receiver);
+            CheckMember(method, receiver, arguments, method.IsVirtual && !method.IsStatic ? 4 : 0);
+        }
+
+        private static void CheckMethodShape(MethodInfo method, object? receiver)
+        {
             if (method.IsVirtual && !method.IsStatic && receiver is not null)
             {
                 Type receiverType = receiver.GetType();
@@ -214,29 +226,95 @@ namespace System.Reflection
             if (method.DeclaringType is Type type && typeof(Delegate).IsAssignableFrom(type) &&
                 method.Name is "Invoke" or "BeginInvoke" or "EndInvoke")
                 RefuseUnsupported("Reflected delegate invocation");
-            CheckMember(method, receiver, arguments, method.IsVirtual && !method.IsStatic ? 4 : 0);
         }
 
         internal static void CheckInvoker(MethodBase method, object? receiver, ReadOnlySpan<object?> arguments)
         {
-            if (!HasScope)
-                return;
-            if (method is DynamicMethod)
-                throw new NotSupportedException("Dynamic MethodInvoker invocation is unsupported while a reflection policy is active.");
-            object?[] values = arguments.ToArray();
-            if (method is MethodInfo info)
-                Check(info, receiver, values);
-            else if (method is ConstructorInfo constructor)
-                CheckConstructor(constructor, receiver, values);
-            else
-                throw new NotSupportedException("Dynamic reflection targets are unsupported by the reflection policy.");
+            if (TryBeginInvoker(out Session? first, out int next))
+                CheckActiveInvoker(method, receiver, arguments.ToArray(), first, next);
         }
 
         internal static void CheckInvoker(MethodBase method, object? receiver, int count,
             object? arg1, object? arg2, object? arg3, object? arg4)
         {
-            if (HasScope)
-                CheckInvoker(method, receiver, new object?[] { arg1, arg2, arg3, arg4 }.AsSpan(0, count));
+            if (!TryBeginInvoker(out Session? first, out int next))
+                return;
+            object?[] values = count switch
+            {
+                0 => Array.Empty<object?>(),
+                1 => new object?[] { arg1 },
+                2 => new object?[] { arg1, arg2 },
+                3 => new object?[] { arg1, arg2, arg3 },
+                4 => new object?[] { arg1, arg2, arg3, arg4 },
+                _ => throw new ArgumentOutOfRangeException(nameof(count))
+            };
+            CheckActiveInvoker(method, receiver, values, first, next);
+        }
+
+        // Only for the runtime invokers. Carry the first actual owner in this call,
+        // never across invocations. No user callback runs between lookup and demand.
+        private static bool TryBeginInvoker(out Session? first, out int next)
+        {
+            first = null;
+            next = 0;
+            if (!s_everEntered)
+                return false;
+            if (s_current.Value is not null)
+                return true;
+            if (!SessionOriginScanActive)
+                return false;
+            // The counted walk still inspects the full stack, including foreign
+            // contexts. Skip the terminal walk only for a proven single owner.
+            AssemblyLoadContext? context = null;
+            int status = RuneCLR_GetStackLoadContextNative(-2, ObjectHandleOnStack.Create(ref context));
+            if (status != 0)
+            {
+                if (status == -1 && context is null)
+                    return false;
+                if (status > -2 || status < -(MaximumStackOrigins + 1) || context is null)
+                    throw new NotSupportedException(status == 1
+                        ? "Too many distinct non-default load contexts execute on this thread for the session-origin policy."
+                        : "The runtime could not inspect this thread for the session-origin policy.");
+                next = status == -2 ? MaximumStackOrigins : 1;
+                first = context.RuneCLRPolicySession;
+                if (first is not null)
+                    return true;
+            }
+            // Status zero is the old native capability probe. Re-enumerate from
+            // index zero in that case. Multiple owners retain the indexed checks.
+            while (next < MaximumStackOrigins && GetStackLoadContext(next++, out context))
+            {
+                first = context.RuneCLRPolicySession;
+                if (first is not null)
+                    return true;
+            }
+            return false;
+        }
+
+        private static void CheckActiveInvoker(MethodBase method, object? receiver, object?[] arguments,
+            Session? first, int next)
+        {
+            if (method is DynamicMethod)
+                throw new NotSupportedException("Dynamic MethodInvoker invocation is unsupported while a reflection policy is active.");
+            int operation;
+            if (method is MethodInfo info)
+            {
+                CheckMethodShape(info, receiver);
+                operation = info.IsVirtual && !info.IsStatic ? 4 : 0;
+            }
+            else if (method is ConstructorInfo)
+                operation = 1;
+            else
+                throw new NotSupportedException("Dynamic reflection targets are unsupported by the reflection policy.");
+
+            if (first is null)
+            {
+                CheckMember(method, receiver, arguments, operation);
+                return;
+            }
+            DemandOrigin(first, method, receiver, arguments, operation);
+            if (next < MaximumStackOrigins)
+                DemandStackOrigins(method, receiver, arguments, operation, ambient: null, start: next);
         }
 
         internal static void CheckConstructor(ConstructorInfo constructor, object? receiver, object?[]? arguments) =>

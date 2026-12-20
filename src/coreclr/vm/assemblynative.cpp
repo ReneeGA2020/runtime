@@ -1559,7 +1559,7 @@ static StackWalkAction RuneCLRStackOriginCallback(CrawlFrame* pCf, void* pData)
 
 // Private session-origin experiment: hand the managed AssemblyLoadContext of the
 // skip-th innermost distinct non-default binder executing on this thread to managed
-// code as a GC reference, so no raw handle value crosses the boundary. skip < 0
+// code as a GC reference, so no raw handle value crosses the boundary. skip == -1
 // probes availability without walking. Returns 1 when the walk was incomplete
 // because more distinct owners exist than the fixed contract allows.
 extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 skip, QCall::ObjectHandleOnStack retContext, QCallExceptionStatus* qcallError)
@@ -1572,7 +1572,11 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
 
     BEGIN_QCALL;
 
-    if (skip >= 0)
+    // Optional counted first lookup. Older runtimes treat -2 like a probe
+    // (status 0); callers then use the original indexed API. A successful
+    // counted walk returns -(count + 1), including owners without a session.
+    const bool counted = skip == -2;
+    if (skip >= 0 || counted)
     {
         // QCall bodies start preemptive. The crawl and the object handoff both require
         // cooperative mode, and this holder restores preemptive before END_QCALL.
@@ -1580,7 +1584,7 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
 
         RuneCLRStackOriginData origins;
         origins.count = 0;
-        origins.skip = skip;
+        origins.skip = counted ? 0 : skip;
         origins.selected = 0;
         origins.saturated = FALSE;
 
@@ -1613,6 +1617,8 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
                 retContext.Set(context);
             }
         }
+        if (counted && status == 0)
+            status = -(origins.count + 1);
     }
 
     END_QCALL;
