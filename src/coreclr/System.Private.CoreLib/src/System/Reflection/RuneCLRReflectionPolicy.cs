@@ -151,6 +151,36 @@ namespace System.Reflection
             }
         }
 
+        private static void DemandStackOriginsFixed(MemberInfo member, object? receiver,
+            int argCount, object? arg1, object? arg2, object? arg3, object? arg4,
+            int operation, Scope? ambient, StackOrigins origins = default)
+        {
+            while (origins.TryNext(out AssemblyLoadContext? context))
+            {
+                Session? session = context.RuneCLRPolicySession;
+                if (session is null || ambient?.Includes(session) == true)
+                    continue;
+                DemandOriginFixed(session, member, receiver, argCount, arg1, arg2, arg3, arg4, operation);
+            }
+        }
+
+        private static void DemandOriginFixed(Session session, MemberInfo member, object? receiver,
+            int argCount, object? arg1, object? arg2, object? arg3, object? arg4, int operation)
+        {
+            GuardMember(member, member as Type ?? member.DeclaringType);
+            t_checking = true;
+            try
+            {
+                session.DemandFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation);
+                if (operation == 4)
+                    session.DemandFixed(ResolveDispatch((MethodInfo)member, receiver), receiver, argCount, arg1, arg2, arg3, arg4, 0);
+            }
+            finally
+            {
+                t_checking = false;
+            }
+        }
+
         private static Session? StackSession(Session? origin)
         {
             StackOrigins origins = default;
@@ -204,6 +234,25 @@ namespace System.Reflection
             // Publish the sticky scan requirement before the owner mapping can be observed,
             // so a concurrent stack-walk lookup cannot see the owner while scans look disabled.
             // A failed attach leaves the counter set, which only keeps the scan armed.
+            session.MarkAttached();
+            context.RuneCLR_AttachPolicySession(session);
+            activate = () => session.Activate(retireSession: false);
+            return session;
+        }
+
+        private static IDisposable RuneCLR_CreateReflectionPolicySessionFixed(
+            Action<MemberInfo, object?, object?[]?, int> check,
+            Action<MemberInfo, object?, int, object?, object?, object?, object?, int> checkFixed,
+            AssemblyLoadContext context,
+            Action<byte[], string?> admit, out Func<IDisposable> activate)
+        {
+            ArgumentNullException.ThrowIfNull(check);
+            ArgumentNullException.ThrowIfNull(checkFixed);
+            if (!AppContext.TryGetSwitch("RuneCLR.EnableReflectionPolicy", out bool enabled) || !enabled)
+                throw new PlatformNotSupportedException("The RuneCLR reflection-policy experiment is disabled.");
+            ArgumentNullException.ThrowIfNull(context);
+            ArgumentNullException.ThrowIfNull(admit);
+            var session = new Session(check, checkFixed, context, admit);
             session.MarkAttached();
             context.RuneCLR_AttachPolicySession(session);
             activate = () => session.Activate(retireSession: false);
@@ -270,16 +319,25 @@ namespace System.Reflection
                     (method.DeclaringType?.IsInterface == true && receiverType.IsArray))
                     RefuseUnsupported("Special runtime dispatch");
             }
-            if (method.DeclaringType is Type type && typeof(Delegate).IsAssignableFrom(type) &&
-                method.Name is "Invoke" or "BeginInvoke" or "EndInvoke")
+            if (method.Name is "Invoke" or "BeginInvoke" or "EndInvoke" &&
+                method.DeclaringType is Type type && typeof(Delegate).IsAssignableFrom(type))
                 RefuseUnsupported("Reflected delegate invocation");
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static void CheckInvoker(MethodBase method, object? receiver, ReadOnlySpan<object?> arguments)
         {
-            if (TryBeginCheck(out Session? first, out StackOrigins origins))
-                CheckActiveInvoker(method, receiver, arguments.ToArray(), first, origins);
+            if (!TryBeginCheck(out Session? first, out StackOrigins origins))
+                return;
+            switch (arguments.Length)
+            {
+                case 0: CheckActiveInvokerFixed(method, receiver, 0, null, null, null, null, first, origins); return;
+                case 1: CheckActiveInvokerFixed(method, receiver, 1, arguments[0], null, null, null, first, origins); return;
+                case 2: CheckActiveInvokerFixed(method, receiver, 2, arguments[0], arguments[1], null, null, first, origins); return;
+                case 3: CheckActiveInvokerFixed(method, receiver, 3, arguments[0], arguments[1], arguments[2], null, first, origins); return;
+                case 4: CheckActiveInvokerFixed(method, receiver, 4, arguments[0], arguments[1], arguments[2], arguments[3], first, origins); return;
+                default: CheckActiveInvoker(method, receiver, arguments.ToArray(), first, origins); return;
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -288,16 +346,9 @@ namespace System.Reflection
         {
             if (!TryBeginCheck(out Session? first, out StackOrigins origins))
                 return;
-            object?[] values = count switch
-            {
-                0 => Array.Empty<object?>(),
-                1 => new object?[] { arg1 },
-                2 => new object?[] { arg1, arg2 },
-                3 => new object?[] { arg1, arg2, arg3 },
-                4 => new object?[] { arg1, arg2, arg3, arg4 },
-                _ => throw new ArgumentOutOfRangeException(nameof(count))
-            };
-            CheckActiveInvoker(method, receiver, values, first, origins);
+            if ((uint)count > 4)
+                throw new ArgumentOutOfRangeException(nameof(count));
+            CheckActiveInvokerFixed(method, receiver, count, arg1, arg2, arg3, arg4, first, origins);
         }
 
         // Only for runtime reflection metadata and invokers. Carry the first actual owner in this call,
@@ -341,6 +392,26 @@ namespace System.Reflection
             CompleteCheck(method, receiver, arguments, operation, first, origins);
         }
 
+        private static void CheckActiveInvokerFixed(MethodBase method, object? receiver, int count,
+            object? arg1, object? arg2, object? arg3, object? arg4,
+            Session? first, StackOrigins origins)
+        {
+            if (method is DynamicMethod)
+                throw new NotSupportedException("Dynamic MethodInvoker invocation is unsupported while a reflection policy is active.");
+            int operation;
+            if (method is MethodInfo info)
+            {
+                CheckMethodShape(info, receiver);
+                operation = info.IsVirtual && !info.IsStatic ? 4 : 0;
+            }
+            else if (method is ConstructorInfo)
+                operation = 1;
+            else
+                throw new NotSupportedException("Dynamic reflection targets are unsupported by the reflection policy.");
+
+            CompleteCheckFixed(method, receiver, count, arg1, arg2, arg3, arg4, operation, first, origins);
+        }
+
         private static void CompleteCheck(MemberInfo member, object? receiver, object?[]? arguments,
             int operation, Session? first, StackOrigins origins)
         {
@@ -352,6 +423,20 @@ namespace System.Reflection
             DemandOrigin(first, member, receiver, arguments, operation);
             if (origins.HasMore)
                 DemandStackOrigins(member, receiver, arguments, operation, ambient: null, origins);
+        }
+
+        private static void CompleteCheckFixed(MemberInfo member, object? receiver,
+            int argCount, object? arg1, object? arg2, object? arg3, object? arg4,
+            int operation, Session? first, StackOrigins origins)
+        {
+            if (first is null)
+            {
+                CheckMemberFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation);
+                return;
+            }
+            DemandOriginFixed(first, member, receiver, argCount, arg1, arg2, arg3, arg4, operation);
+            if (origins.HasMore)
+                DemandStackOriginsFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation, ambient: null, origins);
         }
 
         internal static void CheckConstructor(ConstructorInfo constructor, object? receiver, object?[]? arguments) =>
@@ -378,7 +463,7 @@ namespace System.Reflection
             if (!TryBeginCheck(out Session? first, out StackOrigins origins))
                 return;
             CheckMethodShape(setter, receiver);
-            CompleteCheck(setter, receiver, new object?[] { value },
+            CompleteCheckFixed(setter, receiver, 1, value, null, null, null,
                 setter.IsVirtual && !setter.IsStatic ? 4 : 0, first, origins);
         }
 
@@ -386,7 +471,7 @@ namespace System.Reflection
         {
             if (!TryBeginCheck(out Session? first, out StackOrigins origins))
                 return;
-            CompleteCheck(field, receiver, write ? new object?[] { value } : null, write ? 3 : 2, first, origins);
+            CompleteCheckFixed(field, receiver, write ? 1 : 0, value, null, null, null, write ? 3 : 2, first, origins);
         }
 
         internal static void RefuseDirectFieldAccess()
@@ -453,15 +538,18 @@ namespace System.Reflection
 
         private static void GuardMember(MemberInfo member, Type? declaring)
         {
-            for (Type? enclosing = declaring; enclosing is not null; enclosing = enclosing.DeclaringType)
-                if (enclosing == typeof(RuneCLRReflectionPolicy) ||
-                    enclosing == typeof(InvokerEmitUtil) ||
-                    enclosing == typeof(MethodInvokerCommon) ||
-                    enclosing == typeof(MethodBaseInvoker))
-                    throw new InvalidOperationException("Reflection cannot access the active policy's enforcement or invoker-compiler state.");
-            if (declaring == typeof(AssemblyLoadContext) &&
-                (member.Name.StartsWith("RuneCLR", StringComparison.Ordinal) || member.Name.StartsWith("s_runeCLR", StringComparison.Ordinal)))
-                throw new InvalidOperationException("Reflection cannot access the UGC loader's enforcement state.");
+            if (declaring is not RuntimeType || ReferenceEquals(declaring.Module, typeof(object).Module))
+            {
+                for (Type? enclosing = declaring; enclosing is not null; enclosing = enclosing.DeclaringType)
+                    if (enclosing == typeof(RuneCLRReflectionPolicy) ||
+                        enclosing == typeof(InvokerEmitUtil) ||
+                        enclosing == typeof(MethodInvokerCommon) ||
+                        enclosing == typeof(MethodBaseInvoker))
+                        throw new InvalidOperationException("Reflection cannot access the active policy's enforcement or invoker-compiler state.");
+                if (declaring == typeof(AssemblyLoadContext) &&
+                    (member.Name.StartsWith("RuneCLR", StringComparison.Ordinal) || member.Name.StartsWith("s_runeCLR", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("Reflection cannot access the UGC loader's enforcement state.");
+            }
             if (t_checking)
                 throw new InvalidOperationException("A reflection-policy callback cannot recursively invoke reflection.");
         }
@@ -498,10 +586,42 @@ namespace System.Reflection
             DemandStackOrigins(member, receiver, arguments, operation, ambient: null);
         }
 
+        private static void CheckMemberFixed(MemberInfo member, object? receiver,
+            int argCount, object? arg1, object? arg2, object? arg3, object? arg4, int operation)
+        {
+            if (!s_everEntered)
+                return;
+            Scope? scope = s_current.Value;
+            int attachedCount = Volatile.Read(ref s_attachedSessions);
+            if (scope is not null)
+            {
+                GuardMember(member, member as Type ?? member.DeclaringType);
+                t_checking = true;
+                try
+                {
+                    scope.DemandFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation);
+                    if (operation == 4)
+                        scope.DemandFixed(ResolveDispatch((MethodInfo)member, receiver), receiver, argCount, arg1, arg2, arg3, arg4, 0);
+                }
+                finally
+                {
+                    t_checking = false;
+                }
+                if (s_sessionOriginScan && attachedCount != 0 &&
+                    (attachedCount > 1 || !scope.IncludesAttachedSession()))
+                    DemandStackOriginsFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation, scope);
+                return;
+            }
+            if (!s_sessionOriginScan || attachedCount == 0)
+                return;
+            DemandStackOriginsFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation, ambient: null);
+        }
+
         internal sealed class Session : IDisposable
         {
             private readonly object _gate = new object();
             private Action<MemberInfo, object?, object?[]?, int>? _check;
+            private Action<MemberInfo, object?, int, object?, object?, object?, object?, int>? _checkFixed;
             private AssemblyLoadContext? _context;
             private Action<byte[], string?>? _admit;
             private readonly bool _ownsContext;
@@ -518,6 +638,13 @@ namespace System.Reflection
                 _context = context;
                 _admit = admit;
                 _ownsContext = true;
+            }
+
+            internal Session(Action<MemberInfo, object?, object?[]?, int> check,
+                Action<MemberInfo, object?, int, object?, object?, object?, object?, int> checkFixed,
+                AssemblyLoadContext context, Action<byte[], string?> admit) : this(check, context, admit)
+            {
+                _checkFixed = checkFixed;
             }
 
             // Identity of an attached owner survives retirement; a retired owner still fails closed.
@@ -565,6 +692,37 @@ namespace System.Reflection
                 }
             }
 
+            internal void DemandFixed(MemberInfo member, object? receiver,
+                int argCount, object? arg1, object? arg2, object? arg3, object? arg4, int operation)
+            {
+                lock (_gate)
+                {
+                    if (_checkFixed is { } checkFixed)
+                    {
+                        checkFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation);
+                        return;
+                    }
+                    Action<MemberInfo, object?, object?[]?, int> check = _check ??
+                        throw new InvalidOperationException("The reflection-policy session has retired.");
+                    check(member, receiver, PackFixedArguments(argCount, arg1, arg2, arg3, arg4, operation), operation);
+                }
+            }
+
+            private static object?[]? PackFixedArguments(int count, object? arg1, object? arg2, object? arg3, object? arg4, int operation)
+            {
+                if (operation == 2 || operation == 5)
+                    return null;
+                return count switch
+                {
+                    0 => Array.Empty<object?>(),
+                    1 => new object?[] { arg1 },
+                    2 => new object?[] { arg1, arg2 },
+                    3 => new object?[] { arg1, arg2, arg3 },
+                    4 => new object?[] { arg1, arg2, arg3, arg4 },
+                    _ => throw new ArgumentOutOfRangeException(nameof(count))
+                };
+            }
+
             public void Dispose()
             {
                 lock (_gate)
@@ -573,6 +731,7 @@ namespace System.Reflection
                     // fail closed instead of treating still-executing author frames as trusted.
                     // No evaluator, admission callback or load context remains reachable here.
                     _check = null;
+                    _checkFixed = null;
                     _context = null;
                     _admit = null;
                 }
@@ -600,6 +759,15 @@ namespace System.Reflection
                 // Nested scopes can narrow the outer decision but cannot replace it with a wider policy.
                 _previous?.Demand(member, receiver, arguments, operation);
                 _session.Demand(member, receiver, arguments, operation);
+            }
+
+            internal void DemandFixed(MemberInfo member, object? receiver,
+                int argCount, object? arg1, object? arg2, object? arg3, object? arg4, int operation)
+            {
+                if (Volatile.Read(ref _retired) != 0)
+                    throw new InvalidOperationException("The reflection-policy scope has retired.");
+                _previous?.DemandFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation);
+                _session.DemandFixed(member, receiver, argCount, arg1, arg2, arg3, arg4, operation);
             }
 
             internal bool Includes(Session session)

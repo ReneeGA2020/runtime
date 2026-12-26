@@ -2342,7 +2342,8 @@ StackWalkAction StackFrameIterator::NextRaw(void)
         }
 
 #ifdef FEATURE_INTERPRETER
-        if (m_crawl.pFrame->GetFrameIdentifier() == FrameIdentifier::InterpreterFrame)
+        if (m_crawl.pFrame->GetFrameIdentifier() == FrameIdentifier::InterpreterFrame &&
+            !(m_flags & NO_INTERP_FRAME_EXPANSION))
         {
             LOG((LF_GCROOTS, LL_INFO10000, "STACKWALK: Switching to interpreted frames for InterpreterFrame %p\n", m_crawl.pFrame));
             ((PTR_InterpreterFrame)m_crawl.pFrame)->SetContextToInterpMethodContextFrame(m_crawl.GetRegisterSet()->pCurrentContext);

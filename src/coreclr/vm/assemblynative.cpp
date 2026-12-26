@@ -17,6 +17,9 @@
 
 #include <stdlib.h>
 #include "assemblynative.hpp"
+#ifdef FEATURE_INTERPRETER
+#include "interpexec.h"
+#endif
 #include "dllimport.h"
 #include "field.h"
 #include "eeconfig.h"
@@ -1494,11 +1497,76 @@ extern "C" INT64 QCALLTYPE AssemblyNative_RuneCLRDeadline(INT_PTR ptrNativeAssem
 struct RuneCLRStackOriginData
 {
     INT_PTR handles[RUNECLR_MAX_STACK_ORIGINS];
+    Module* seenModules[8];
+    int seenModuleCount;
     int count;
     int skip;
     INT_PTR selected;
     BOOL saturated;
 };
+
+static bool RuneCLRRecordOriginMethod(RuneCLRStackOriginData* pOrigins, MethodDesc* pMethod)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    if (pMethod == NULL)
+        return true;
+
+    // Use the executing method's module directly; explicit transition frames do not
+    // always own a managed assembly identity.
+    Module* pModule = pMethod->GetModule();
+    if (pModule == NULL)
+        return true;
+
+    for (int i = 0; i < pOrigins->seenModuleCount; i++)
+    {
+        if (pOrigins->seenModules[i] == pModule)
+            return true;
+    }
+    if (pOrigins->seenModuleCount < 8)
+        pOrigins->seenModules[pOrigins->seenModuleCount++] = pModule;
+
+    Assembly* pAssembly = pModule->GetAssembly();
+    if (pAssembly == NULL || pAssembly->IsDynamic())
+        return true;
+
+    PEAssembly* pPEAssembly = pModule->GetPEAssembly();
+    if (pPEAssembly == NULL)
+        return true;
+
+    AssemblyBinder* pBinder = pPEAssembly->GetAssemblyBinder();
+    if (pBinder == NULL || pBinder->IsDefault())
+        return true;
+
+    INT_PTR handle = pBinder->GetAssemblyLoadContext();
+    if (handle == 0)
+        return true;
+
+    for (int i = 0; i < pOrigins->count; i++)
+    {
+        if (pOrigins->handles[i] == handle)
+            return true;
+    }
+
+    if (pOrigins->count >= RUNECLR_MAX_STACK_ORIGINS)
+    {
+        // More distinct owners than the managed contract can address. Report the
+        // incompleteness so the policy fails closed instead of truncating an outer owner.
+        pOrigins->saturated = TRUE;
+        return false;
+    }
+
+    if (pOrigins->count == pOrigins->skip)
+        pOrigins->selected = handle;
+    pOrigins->handles[pOrigins->count++] = handle;
+    return true;
+}
 
 static StackWalkAction RuneCLRStackOriginCallback(CrawlFrame* pCf, void* pData)
 {
@@ -1511,50 +1579,27 @@ static StackWalkAction RuneCLRStackOriginCallback(CrawlFrame* pCf, void* pData)
     CONTRACTL_END;
 
     RuneCLRStackOriginData* pOrigins = (RuneCLRStackOriginData*)pData;
-    MethodDesc* pMethod = pCf->GetFunction();
-    if (pMethod == NULL)
-        return SWA_CONTINUE;
-
-    // Use the executing method's module directly; explicit transition frames do not
-    // always own a managed assembly identity.
-    Module* pModule = pMethod->GetModule();
-    if (pModule == NULL)
-        return SWA_CONTINUE;
-
-    Assembly* pAssembly = pModule->GetAssembly();
-    if (pAssembly == NULL || pAssembly->IsDynamic())
-        return SWA_CONTINUE;
-
-    PEAssembly* pPEAssembly = pModule->GetPEAssembly();
-    if (pPEAssembly == NULL)
-        return SWA_CONTINUE;
-
-    AssemblyBinder* pBinder = pPEAssembly->GetAssemblyBinder();
-    if (pBinder == NULL || pBinder->IsDefault())
-        return SWA_CONTINUE;
-
-    INT_PTR handle = pBinder->GetAssemblyLoadContext();
-    if (handle == 0)
-        return SWA_CONTINUE;
-
-    for (int i = 0; i < pOrigins->count; i++)
+#ifdef FEATURE_INTERPRETER
+    if (!pCf->IsFrameless())
     {
-        if (pOrigins->handles[i] == handle)
+        Frame* pFrame = pCf->GetFrame();
+        if (pFrame != NULL && pFrame->GetFrameIdentifier() == FrameIdentifier::InterpreterFrame)
+        {
+            InterpMethodContextFrame* pCur = ((InterpreterFrame*)pFrame)->GetTopInterpMethodContextFrame();
+            while (pCur != NULL)
+            {
+                if (pCur->startIp != NULL && pCur->startIp->Method != NULL)
+                {
+                    if (!RuneCLRRecordOriginMethod(pOrigins, pCur->startIp->Method->methodHnd))
+                        return SWA_ABORT;
+                }
+                pCur = pCur->pParent;
+            }
             return SWA_CONTINUE;
+        }
     }
-
-    if (pOrigins->count >= RUNECLR_MAX_STACK_ORIGINS)
-    {
-        // More distinct owners than the managed contract can address. Report the
-        // incompleteness so the policy fails closed instead of truncating an outer owner.
-        pOrigins->saturated = TRUE;
-        return SWA_ABORT;
-    }
-
-    if (pOrigins->count == pOrigins->skip)
-        pOrigins->selected = handle;
-    pOrigins->handles[pOrigins->count++] = handle;
-    return SWA_CONTINUE;
+#endif
+    return RuneCLRRecordOriginMethod(pOrigins, pCf->GetFunction()) ? SWA_CONTINUE : SWA_ABORT;
 }
 
 // Non-negative indices select the skip-th innermost distinct non-default
@@ -1582,6 +1627,7 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
         GCX_COOP();
 
         RuneCLRStackOriginData origins;
+        origins.seenModuleCount = 0;
         origins.count = 0;
         origins.skip = captureAll ? 0 : skip;
         origins.selected = 0;
@@ -1596,7 +1642,7 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
         {
             // The ordinary walker already expands InterpreterFrame method-context chains,
             // so interpreted author frames appear with their MethodDesc.
-            StackWalkAction walk = pThread->StackWalkFrames(RuneCLRStackOriginCallback, &origins, FUNCTIONSONLY, PTR_NULL);
+            StackWalkAction walk = pThread->StackWalkFrames(RuneCLRStackOriginCallback, &origins, SKIPFUNCLETS | QUICKUNWIND | NO_INTERP_FRAME_EXPANSION, PTR_NULL);
             if (origins.saturated)
                 status = 1;
             else if (walk != SWA_CONTINUE)

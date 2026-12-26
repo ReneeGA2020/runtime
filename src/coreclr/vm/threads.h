@@ -2232,6 +2232,10 @@ public:
     // API.
     #define NOTIFY_ON_INITIAL_NATIVE_CONTEXT 0x4000
 
+    // Do not expand InterpreterFrame into synthetic per-method stack frames; the callback
+    // inspects InterpreterFrame::GetTopInterpMethodContextFrame() directly in place.
+    #define NO_INTERP_FRAME_EXPANSION       0x40000000
+
     // Indicates that we are enumerating GC references and should follow appropriate
     // callback rules for parent methods vs funclets. Only supported on non-x86 platforms.
     //

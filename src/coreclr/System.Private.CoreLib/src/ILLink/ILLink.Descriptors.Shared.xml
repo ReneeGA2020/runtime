@@ -5,6 +5,7 @@
       <method name="RuneCLR_GetReflectionPolicyCapabilities" />
       <method name="RuneCLR_EnterReflectionPolicy" />
       <method name="RuneCLR_CreateReflectionPolicySession" />
+      <method name="RuneCLR_CreateReflectionPolicySessionFixed" />
     </type>
     <type fullname="System.Runtime.Loader.AssemblyLoadContext">
       <!-- Private RuneCLR experiment bridge, invoked by trusted host reflection. -->
