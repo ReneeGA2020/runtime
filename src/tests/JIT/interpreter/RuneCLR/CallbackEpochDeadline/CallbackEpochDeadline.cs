@@ -90,6 +90,21 @@ namespace RuneCLR.CallbackEpochDeadline
 
         public static long Reenter(long iterations) => Spin(iterations) + Spin(2);
 
+        public static long CachedCalls(long iterations)
+        {
+            long value = 0;
+            for (long i = 0; i < iterations; i++)
+                value ^= Spin(2); // Repeated direct calls use prepared targets and cached child frames.
+            return value;
+        }
+
+        public static long CallHelperThenSpin(Func<long, long> helper, long iterations)
+        {
+            helper(2);
+            return Spin(iterations); // Must resume the caller's checked mode inside this invocation.
+        }
+
+
         // Used by the cross-context cases: the delegate body may live in another load context,
         // so the callee frame is pushed inside this method's interpreter invocation.
         public static long CallDelegate(Func<long, long> body, long iterations) => body(iterations);
@@ -152,7 +167,7 @@ namespace RuneCLR.CallbackEpochDeadline
         private static volatile bool s_tickerStop;
         private static long s_tickCount;
 
-        public static int Main()
+        public static int Main(string[] args)
         {
             using Timer watchdog = new Timer(_ => { Console.WriteLine("WATCHDOG: test did not finish in time"); Environment.Exit(2); }, null, 180_000, Timeout.Infinite);
 
@@ -182,7 +197,9 @@ namespace RuneCLR.CallbackEpochDeadline
                 QueryAbiBeforeConfigure();
                 CrossContextBudgetCallee();
                 CrossContextBudgetCallsUnbudgetHelper();
-                Overhead();
+                CachedCallBudgetTransitions();
+                if (Array.IndexOf(args, "--functional") < 0)
+                    Overhead();
             }
             finally
             {
@@ -670,6 +687,34 @@ namespace RuneCLR.CallbackEpochDeadline
             Check("cross-budget-callee-terminates", error is OperationCanceledException);
             Check("cross-budget-callee-reason", DeadlineApi.Query(budget, 6) == 2);
             caller.Unload();
+            budget.Unload();
+        }
+
+        private static void CachedCallBudgetTransitions()
+        {
+            AssemblyLoadContext budget = CreateEpochContext(50_000, CleanupBudget);
+            AssemblyLoadContext helper = CreateInterpreterRequired("return-helper");
+            Assembly author = LoadAuthor(budget);
+            Assembly helperAuthor = LoadAuthor(helper);
+            MethodInfo spin = helperAuthor.GetType("RuneCLR.CallbackEpochDeadline.Author")!
+                .GetMethod("Spin", BindingFlags.Public | BindingFlags.Static)!;
+            Func<long, long> body = (Func<long, long>)Delegate.CreateDelegate(typeof(Func<long, long>), spin);
+            foreach (string method in new[] { "CachedCalls", "CallHelperThenSpin" })
+            {
+                long token = DeadlineApi.Begin(budget);
+                Exception? error = null;
+                try
+                {
+                    if (method == "CachedCalls")
+                        Call(author, "RuneCLR.CallbackEpochDeadline.Author", method, InfiniteIterations);
+                    else
+                        Call(author, "RuneCLR.CallbackEpochDeadline.Author", method, body, InfiniteIterations);
+                }
+                catch (Exception caught) { error = caught; }
+                finally { DeadlineApi.End(budget, token); }
+                Check("dispatch-budget-" + method, error is OperationCanceledException && DeadlineApi.Query(budget, 6) == 2);
+            }
+            helper.Unload();
             budget.Unload();
         }
 
