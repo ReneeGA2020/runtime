@@ -261,6 +261,7 @@ static const Entry s_sysNative[] =
 #endif
     DllImportEntry(SystemNative_LoadLibrary)
     DllImportEntry(SystemNative_GetLoadLibraryError)
+    DllImportEntry(SystemNative_SetHostSymbolResolver)
     DllImportEntry(SystemNative_GetProcAddress)
     DllImportEntry(SystemNative_FreeLibrary)
     DllImportEntry(SystemNative_GetDefaultSearchOrderPseudoHandle)

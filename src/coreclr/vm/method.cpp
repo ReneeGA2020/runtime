@@ -3951,6 +3951,25 @@ FARPROC PInvokeMethodDesc::FindEntryPointWithSuffix(NATIVE_LIBRARY_HANDLE hMod, 
 #endif
 
 //*******************************************************************************
+#ifndef TARGET_WINDOWS
+static void* g_coreclrHostSymbolResolverHandle = nullptr;
+static const void* (*g_coreclrHostSymbolResolverFn)(const char*) = nullptr;
+
+extern "C" void CoreClrSetHostSymbolResolver(void* moduleHandle, const void* (*resolver)(const char*))
+{
+    if (resolver == nullptr || moduleHandle == nullptr)
+    {
+        __atomic_store_n(&g_coreclrHostSymbolResolverHandle, (void*)nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_coreclrHostSymbolResolverFn, (const void* (*)(const char*))nullptr, __ATOMIC_RELEASE);
+    }
+    else
+    {
+        __atomic_store_n(&g_coreclrHostSymbolResolverFn, resolver, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_coreclrHostSymbolResolverHandle, moduleHandle, __ATOMIC_RELEASE);
+    }
+}
+#endif
+
 LPVOID PInvokeMethodDesc::FindEntryPoint(NATIVE_LIBRARY_HANDLE hMod)
 {
     CONTRACTL
@@ -3964,6 +3983,20 @@ LPVOID PInvokeMethodDesc::FindEntryPoint(NATIVE_LIBRARY_HANDLE hMod)
     char const * funcName = GetEntrypointName();
 
 #ifndef TARGET_WINDOWS
+    if (hMod != nullptr && funcName != nullptr)
+    {
+        void* registeredHandle = __atomic_load_n(&g_coreclrHostSymbolResolverHandle, __ATOMIC_ACQUIRE);
+        if (hMod == registeredHandle)
+        {
+            const void* (*resolver)(const char*) = __atomic_load_n(&g_coreclrHostSymbolResolverFn, __ATOMIC_ACQUIRE);
+            if (resolver != nullptr)
+            {
+                const void* resolved = resolver(funcName);
+                if (resolved != nullptr)
+                    return const_cast<LPVOID>(resolved);
+            }
+        }
+    }
     return dlsym(hMod, funcName);
 #else
     // Handle ordinals.

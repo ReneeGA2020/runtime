@@ -72,6 +72,21 @@ CORECLR_HOSTING_API(coreclr_set_error_writer,
             coreclr_error_writer_callback_fn errorWriter);
 
 //
+// Type of the callback function that resolves host-embedded native symbols
+// without requiring dyld/ELF symbol exports on the host executable.
+//
+typedef const void* (*coreclr_host_symbol_resolver_fn) (const char *symbolName);
+
+//
+// Register a host symbol lookup callback for a specific native module handle.
+// When P/Invoke resolves symbols on moduleHandle, resolver(symbolName) is
+// consulted before falling back to dlsym(). Passing NULL removes the resolver.
+//
+CORECLR_HOSTING_API(coreclr_set_host_symbol_resolver,
+            void* moduleHandle,
+            coreclr_host_symbol_resolver_fn resolver);
+
+//
 // Shutdown CoreCLR. It unloads the app domain and stops the CoreCLR host.
 //
 // Parameters:

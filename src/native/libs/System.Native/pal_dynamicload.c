@@ -5,6 +5,7 @@
 #include "pal_dynamicload.h"
 
 #include <dlfcn.h>
+#include <stdint.h>
 #include <string.h>
 
 #if HAVE_GNU_LIBNAMES_H
@@ -46,8 +47,41 @@ void* SystemNative_GetLoadLibraryError(void)
     return dlerror();
 }
 
+static void* g_systemNativeHostSymbolResolverHandle = NULL;
+static SystemNative_HostSymbolResolver g_systemNativeHostSymbolResolverFn = NULL;
+
+void SystemNative_SetHostSymbolResolver(void* handle, SystemNative_HostSymbolResolver resolver)
+{
+    if (resolver == NULL || handle == NULL)
+    {
+        __atomic_store_n(&g_systemNativeHostSymbolResolverHandle, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_systemNativeHostSymbolResolverFn, NULL, __ATOMIC_RELEASE);
+    }
+    else
+    {
+        __atomic_store_n(&g_systemNativeHostSymbolResolverFn, resolver, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_systemNativeHostSymbolResolverHandle, handle, __ATOMIC_RELEASE);
+    }
+}
+
 void* SystemNative_GetProcAddress(void* handle, const char* symbol)
 {
+    if (handle != NULL && symbol != NULL)
+    {
+        void* registeredHandle = __atomic_load_n(&g_systemNativeHostSymbolResolverHandle, __ATOMIC_ACQUIRE);
+        if (handle == registeredHandle)
+        {
+            SystemNative_HostSymbolResolver resolver = __atomic_load_n(&g_systemNativeHostSymbolResolverFn, __ATOMIC_ACQUIRE);
+            if (resolver != NULL)
+            {
+                const void* resolved = resolver(symbol);
+                if (resolved != NULL)
+                {
+                    return (void*)(uintptr_t)resolved;
+                }
+            }
+        }
+    }
     // We're not trying to disambiguate between "symbol was not found" and "symbol found, but
     // the value is null". .NET does not define a behavior for DllImports of null entrypoints,
     // so we might as well take the "not found" path on the managed side.

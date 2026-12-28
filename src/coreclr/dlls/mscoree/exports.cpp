@@ -265,6 +265,24 @@ int coreclr_set_error_writer(coreclr_error_writer_callback_fn error_writer)
     return S_OK;
 }
 
+#ifndef TARGET_WINDOWS
+extern "C" void CoreClrSetHostSymbolResolver(void* moduleHandle, const void* (*resolver)(const char*));
+#endif
+
+extern "C"
+DLLEXPORT
+int coreclr_set_host_symbol_resolver(void* moduleHandle, coreclr_host_symbol_resolver_fn resolver)
+{
+#ifndef TARGET_WINDOWS
+    CoreClrSetHostSymbolResolver(moduleHandle, resolver);
+    return S_OK;
+#else
+    (void)moduleHandle;
+    (void)resolver;
+    return E_NOTIMPL;
+#endif
+}
+
 #ifdef FEATURE_GDBJIT
 GetInfoForMethodDelegate getInfoForMethodDelegate = NULL;
 extern "C" int coreclr_create_delegate(void*, unsigned int, const char*, const char*, const char*, void**);

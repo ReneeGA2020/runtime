@@ -267,6 +267,28 @@ These are Windows functional results, not mobile/device or performance evidence.
 The original RuneCLR worktree was not modified; its tracked source was archived
 and built in the evidence directory. Cadence and promotion rules are unchanged.
 
+## Host symbol resolver hooks for stripped Apple static hosts (2026-12-28)
+
+To let third-party iOS hosts (such as TapTap embedding `SCEGame.xcframework`
+with default `STRIP_STYLE = all` and zero exported `_SceRuneClr_*` symbols)
+resolve `[DllImport("SceRuneClrBridge")]` and `NativeLibrary.TryGetExport`
+through a host-owned static function-pointer table without modifying managed
+`[DllImport]` declarations or CoreLib/R2R artifacts, `runeclr/dev` exports two
+opt-in Unix/Apple registration hooks:
+
+- `coreclr_set_host_symbol_resolver(void* moduleHandle, coreclr_host_symbol_resolver_fn resolver)`
+  in `libcoreclr` (`src/coreclr/vm/method.cpp`, `dlls/mscoree/exports.cpp`,
+  `dlls/mscoree/mscorwks_unixexports.src`, `hosts/inc/coreclrhost.h`).
+- `SystemNative_SetHostSymbolResolver(void* handle, SystemNative_HostSymbolResolver resolver)`
+  in `libSystem.Native` (`src/native/libs/System.Native/pal_dynamicload.{h,c}`,
+  `entrypoints.c`).
+
+Both hooks are handle-scoped, lock-free (`__ATOMIC_RELEASE`/`__ATOMIC_ACQUIRE`),
+and fall through to `dlsym` when unregistered or when the callback returns
+`NULL`. Full contract, invariants, and rebuild verification steps are documented
+in [the host symbol resolver document](runeclr-host-symbol-resolver.md). Preserve
+both hooks across all future upstream `dotnet/runtime` syncs.
+
 ## Cadence
 
 Merge Microsoft upstream **every two weeks, Monday 10:00 Asia/Shanghai**. The
