@@ -211,6 +211,62 @@ Windows x64 Release verification on merged source `53ed1e9090d`:
 These are Windows x64 functional results. They do not establish Android,
 iOS, physical-device or performance acceptance.
 
+## 2026-12-28 upstream sync
+
+The 2026-12-28 merge advances the Microsoft upstream pin from
+`426a7e17bb81f644e82046c37e278b89a7da34e2` to
+`83d6db9706cf44e29cf650e0c08e571d9fe7a773` (87 Microsoft commits),
+preserving fork parent `e8eb6528285e52fe8602271bb98852ccdd71d2af`.
+The merge is `8cef57947e1`; test-only follow-ups are `e9bf4aefeee`
+and `4e303fad594`. Main still targets .NET 12; no official v12.0.0
+release/tag or release/12 branch was found at this run.
+
+Both sides changed the JIT-EE interface. The combined interface uses the
+new GUID `34a702a5-4e78-4eac-94c2-aa58ae2ace74`.
+Upstream replaces the switch dispatch loop with direct dispatch, adds a
+cached-call fast path and returns to parent frames inside the dispatch block.
+The integration retains RuneCLR's checked/unchecked switch entries, uses direct
+next-opcode dispatch in both switch backends, and refreshes deadline state on
+the new child-frame call and parent-frame return paths. The obsolete shared-tail
+`continue` is replaced with an unreachable assertion. Existing dev fixes remain;
+no additional experimental branch was merged.
+
+The callback deadline fixture adds cached direct calls and an unbudgeted helper
+returning to a budgeted caller. Each termination case owns a fresh context: a
+terminated context must not begin another callback. Its new `--functional` lane
+omits the timing comparison.
+
+Windows x64 Release verification:
+
+- `build.cmd -subset clr+libs -configuration Release -arch x64 -clrinterpreter -ci`:
+  PASS, 0 errors and 6 NuGet audit warnings for upstream-pinned MsQuic 2.6.4.
+- Core_Root generated; coreclr, interpreter, JIT and CoreLib hashes match the
+  private testhost. Crossgen2 comes from the same source build.
+- RuneCLR source snapshot `27e19108c6a096272cc5bd6ea481d0c1b8f42fc8`:
+  runtime tests **164/164** ordinary and **164/164** required-interpreter,
+  including the map built after the host; required policy version 1 acknowledged.
+- Private reflection policy: **123 cases**; environment guard and protected JIT
+  lanes pass with explicit origin-scan configuration, including nested owners
+  and context collection.
+- SampleHost A-B-A and late-built maps complete and collect in both modes.
+- Session-origin fixed lane: `fixedModeObserved=true`, `originScanCapability=1`.
+- Epoch functional suite: **24 passed, 0 skipped, 0 failed**.
+- All six interpreter-dispatch probe processes pass.
+- Upstream InterpreterTester and explicit RunInterpreterTests body each exit 100;
+  the latter reports `All tests passed successfully!`.
+- Runtime callback deadline `--functional`: PASS, including both new regressions.
+
+The initial upstream test build hit Windows command-line length during repeated
+VS environment initialization; a process-local minimal PATH resolved it. The
+first environment-guard invocation lacked the fixture's required explicit
+origin-scan setting. The first new budget regression incorrectly reused a
+terminated context; the test-only follow-up gives each case its own context.
+Failed attempts and successful reruns remain in the external evidence record.
+
+These are Windows functional results, not mobile/device or performance evidence.
+The original RuneCLR worktree was not modified; its tracked source was archived
+and built in the evidence directory. Cadence and promotion rules are unchanged.
+
 ## Cadence
 
 Merge Microsoft upstream **every two weeks, Monday 10:00 Asia/Shanghai**. The
