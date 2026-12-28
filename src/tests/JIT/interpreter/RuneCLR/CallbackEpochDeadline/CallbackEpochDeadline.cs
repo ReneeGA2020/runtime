@@ -692,15 +692,15 @@ namespace RuneCLR.CallbackEpochDeadline
 
         private static void CachedCallBudgetTransitions()
         {
-            AssemblyLoadContext budget = CreateEpochContext(50_000, CleanupBudget);
-            AssemblyLoadContext helper = CreateInterpreterRequired("return-helper");
-            Assembly author = LoadAuthor(budget);
-            Assembly helperAuthor = LoadAuthor(helper);
-            MethodInfo spin = helperAuthor.GetType("RuneCLR.CallbackEpochDeadline.Author")!
-                .GetMethod("Spin", BindingFlags.Public | BindingFlags.Static)!;
-            Func<long, long> body = (Func<long, long>)Delegate.CreateDelegate(typeof(Func<long, long>), spin);
             foreach (string method in new[] { "CachedCalls", "CallHelperThenSpin" })
             {
+                AssemblyLoadContext budget = CreateEpochContext(50_000, CleanupBudget);
+                AssemblyLoadContext helper = CreateInterpreterRequired("return-helper");
+                Assembly author = LoadAuthor(budget);
+                Assembly helperAuthor = LoadAuthor(helper);
+                MethodInfo spin = helperAuthor.GetType("RuneCLR.CallbackEpochDeadline.Author")!
+                    .GetMethod("Spin", BindingFlags.Public | BindingFlags.Static)!;
+                Func<long, long> body = (Func<long, long>)Delegate.CreateDelegate(typeof(Func<long, long>), spin);
                 long token = DeadlineApi.Begin(budget);
                 Exception? error = null;
                 try
@@ -713,10 +713,11 @@ namespace RuneCLR.CallbackEpochDeadline
                 catch (Exception caught) { error = caught; }
                 finally { DeadlineApi.End(budget, token); }
                 Check("dispatch-budget-" + method, error is OperationCanceledException && DeadlineApi.Query(budget, 6) == 2);
+                helper.Unload();
+                budget.Unload();
             }
-            helper.Unload();
-            budget.Unload();
         }
+
 
         // Budgeted context calls an unbudgeted helper in another context and returns.
         private static void CrossContextBudgetCallsUnbudgetHelper()
