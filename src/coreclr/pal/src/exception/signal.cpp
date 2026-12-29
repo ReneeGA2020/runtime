@@ -27,6 +27,10 @@ SET_DEFAULT_DEBUG_CHANNEL(EXCEPT); // some headers have code with asserts, so do
 
 #include <errno.h>
 #include <signal.h>
+#if defined(__ANDROID__) && defined(__LP64__)
+#include <dlfcn.h>
+#include <sys/syscall.h>
+#endif
 #if !HAVE_MACH_EXCEPTIONS
 #include "pal/init.h"
 #include "pal/debug.h"
@@ -115,7 +119,161 @@ volatile void* g_stackOverflowHandlerStack = NULL;
 // Flag that is or-ed with SIGSEGV to indicate that the SIGSEGV was a stack overflow
 const int StackOverflowFlag = 0x40000000;
 
+// Guard against infinite restart loops if a chained previous signal handler returns
+// without resolving the faulting instruction or terminating the process.
+static volatile SIZE_T g_last_chained_signal_tid = 0;
+static volatile int g_last_chained_signal_code = 0;
+static volatile void* g_last_chained_signal_pc = NULL;
+
 #endif // !HAVE_MACH_EXCEPTIONS
+
+#if defined(__ANDROID__) && defined(__LP64__)
+
+typedef int (*android_sigaction_fn_t)(int, const struct sigaction *, struct sigaction *);
+
+struct android_kernel_sigaction
+{
+    union
+    {
+        void (*k_sa_handler)(int);
+        void (*k_sa_sigaction)(int, siginfo_t *, void *);
+    };
+    unsigned long k_sa_flags;
+    void (*k_sa_restorer)(void);
+    uint64_t k_sa_mask;
+};
+
+static android_sigaction_fn_t g_android_sigaction64 = NULL;
+static uint64_t g_android_sigchain_claimed_mask = 0;
+
+static bool android_should_bypass_sigaction_hook(int signal_id)
+{
+    return signal_id == SIGSEGV || signal_id == SIGBUS || signal_id == SIGFPE ||
+           signal_id == SIGILL || signal_id == SIGTRAP;
+}
+
+static int android_rt_sigaction_raw(int signal_id, const struct sigaction *newAction, struct sigaction *oldAction)
+{
+    android_kernel_sigaction knew;
+    android_kernel_sigaction kold;
+    memset(&knew, 0, sizeof(knew));
+    memset(&kold, 0, sizeof(kold));
+
+    if (newAction != NULL)
+    {
+        knew.k_sa_sigaction = newAction->sa_sigaction;
+        knew.k_sa_flags = (unsigned long)(long)newAction->sa_flags;
+        knew.k_sa_restorer = NULL;
+        static_assert(sizeof(newAction->sa_mask) == sizeof(knew.k_sa_mask), "Expected 64-bit sigset_t on Android LP64");
+        memcpy(&knew.k_sa_mask, &newAction->sa_mask, sizeof(knew.k_sa_mask));
+    }
+
+    long rc = syscall(__NR_rt_sigaction, signal_id, newAction != NULL ? &knew : NULL, oldAction != NULL ? &kold : NULL, sizeof(knew.k_sa_mask));
+    if (rc != 0)
+    {
+        return -1;
+    }
+
+    if (oldAction != NULL)
+    {
+        memset(oldAction, 0, sizeof(*oldAction));
+        oldAction->sa_flags = (int)kold.k_sa_flags;
+        oldAction->sa_sigaction = kold.k_sa_sigaction;
+        memcpy(&oldAction->sa_mask, &kold.k_sa_mask, sizeof(kold.k_sa_mask));
+        oldAction->sa_restorer = kold.k_sa_restorer;
+    }
+
+    return 0;
+}
+
+static void android_init_sigaction_bypass()
+{
+    // Third-party Android crash SDKs (e.g., Themis) inline-hook sigaction() so their
+    // crash handler stays ahead of handlers registered later. That breaks managed hardware
+    // exception handling (SIGSEGV -> NullReferenceException) because the crash SDK intercepts
+    // the fault before CoreCLR can handle it. Probe ART's libsigchain once during init so
+    // hardware exception signal registration and async-signal-safe restoration can bypass
+    // hooked sigaction() while preserving ART's signal chain when ART owns the kernel handler.
+    void* sigchainHandle = dlopen("libsigchain.so", RTLD_NOLOAD);
+    void* sigchainHandler = NULL;
+    if (sigchainHandle != NULL)
+    {
+        g_android_sigaction64 = (android_sigaction_fn_t)dlsym(sigchainHandle, "sigaction64");
+        sigchainHandler = dlsym(sigchainHandle, "_ZN3art11SignalChain7HandlerEiP7siginfoPv");
+    }
+
+    if (g_android_sigaction64 == NULL)
+    {
+        void* defaultSigaction = dlsym(RTLD_DEFAULT, "sigaction");
+        void* defaultSigaction64 = dlsym(RTLD_DEFAULT, "sigaction64");
+        if (defaultSigaction64 != NULL && defaultSigaction64 != defaultSigaction)
+        {
+            g_android_sigaction64 = (android_sigaction_fn_t)defaultSigaction64;
+        }
+    }
+
+    g_android_sigchain_claimed_mask = 0;
+    const int hwSignals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP };
+    for (int sig : hwSignals)
+    {
+        struct sigaction kold;
+        if (sig <= 0 || sig >= 64 || android_rt_sigaction_raw(sig, NULL, &kold) != 0)
+        {
+            continue;
+        }
+
+        void* kernelHandler = (void*)kold.sa_sigaction;
+        if (kernelHandler == NULL || kernelHandler == (void*)SIG_DFL || kernelHandler == (void*)SIG_IGN)
+        {
+            continue;
+        }
+
+        bool claimedBySigchain = (sigchainHandler != NULL && kernelHandler == sigchainHandler);
+        if (!claimedBySigchain)
+        {
+            Dl_info dlinfo;
+            if (dladdr(kernelHandler, &dlinfo) != 0 && dlinfo.dli_fname != NULL &&
+                strstr(dlinfo.dli_fname, "libsigchain.so") != NULL)
+            {
+                claimedBySigchain = true;
+            }
+        }
+
+        if (claimedBySigchain)
+        {
+            g_android_sigchain_claimed_mask |= (1ULL << sig);
+        }
+    }
+}
+
+static int android_sigaction_bypass(int signal_id, const struct sigaction *newAction, struct sigaction *oldAction)
+{
+    if (signal_id > 0 && signal_id < 64 && (g_android_sigchain_claimed_mask & (1ULL << signal_id)) != 0)
+    {
+        // ART's libsigchain owns the kernel handler for this signal; update its chained
+        // user action through its unhooked sigaction64 entry point when available.
+        if (g_android_sigaction64 != NULL)
+        {
+            return g_android_sigaction64(signal_id, newAction, oldAction);
+        }
+        return sigaction(signal_id, newAction, oldAction);
+    }
+
+#if defined(__aarch64__)
+    // ART's libsigchain has not claimed this signal in the current ABI (e.g., NativeBridge/Houdini
+    // guest or standalone native process). Call rt_sigaction directly so no user-space sigaction
+    // hook can preempt CoreCLR or record CoreCLR into its own chain.
+    return android_rt_sigaction_raw(signal_id, newAction, oldAction);
+#else
+    if (g_android_sigaction64 != NULL)
+    {
+        return g_android_sigaction64(signal_id, newAction, oldAction);
+    }
+    return sigaction(signal_id, newAction, oldAction);
+#endif
+}
+
+#endif // defined(__ANDROID__) && defined(__LP64__)
 
 /* public function definitions ************************************************/
 
@@ -166,6 +324,9 @@ BOOL SEHInitializeSignals(CorUnix::CPalThread *pthrCurrent, DWORD flags)
     if (flags & PAL_INITIALIZE_REGISTER_SIGNALS)
     {
         g_registered_signal_handlers = true;
+#if defined(__ANDROID__) && defined(__LP64__)
+        android_init_sigaction_bypass();
+#endif
 
         /* we call handle_signal for every possible signal, even
            if we don't provide a signal handler.
@@ -453,6 +614,28 @@ static void invoke_previous_action(struct sigaction* action, int code, siginfo_t
 
     _ASSERTE(!IsSigDfl(action) && !IsSigIgn(action));
 
+#if !HAVE_MACH_EXCEPTIONS
+    void* faultPC = (signalRestarts && context != NULL) ? GetNativeContextPC((native_context_t *)context) : NULL;
+    SIZE_T currentTid = (signalRestarts && context != NULL) ? THREADSilentGetCurrentThreadId() : 0;
+
+    if (signalRestarts && faultPC != NULL &&
+        g_last_chained_signal_tid == currentTid &&
+        g_last_chained_signal_code == code &&
+        g_last_chained_signal_pc == faultPC)
+    {
+        // A previous custom handler already ran for this exact thread/signal/PC and returned
+        // without resolving the fault or terminating the process. Restore SIG_DFL so the OS
+        // terminates the process instead of spinning forever on the same faulting instruction.
+        g_last_chained_signal_pc = NULL;
+
+        struct sigaction defaultAction;
+        memset(&defaultAction, 0, sizeof(defaultAction));
+        defaultAction.sa_handler = SIG_DFL;
+        restore_signal(code, &defaultAction);
+        return;
+    }
+#endif
+
     if (g_crash_report_before_signal_chaining)
     {
         PROCNotifyProcessShutdown(IsRunningOnAlternateStack(context));
@@ -473,6 +656,15 @@ static void invoke_previous_action(struct sigaction* action, int code, siginfo_t
         _ASSERTE(action->sa_handler != NULL);
         action->sa_handler(code);
     }
+
+#if !HAVE_MACH_EXCEPTIONS
+    if (signalRestarts && faultPC != NULL && GetNativeContextPC((native_context_t *)context) == faultPC)
+    {
+        g_last_chained_signal_tid = currentTid;
+        g_last_chained_signal_code = code;
+        g_last_chained_signal_pc = faultPC;
+    }
+#endif
 
     if (!g_crash_report_before_signal_chaining)
     {
@@ -1159,7 +1351,19 @@ void handle_signal(int signal_id, SIGFUNC sigfunc, struct sigaction *previousAct
         }
     }
 
-    if (-1 == sigaction(signal_id, &newAction, previousAction))
+    int sigactionResult;
+#if defined(__ANDROID__) && defined(__LP64__)
+    if (android_should_bypass_sigaction_hook(signal_id))
+    {
+        sigactionResult = android_sigaction_bypass(signal_id, &newAction, previousAction);
+    }
+    else
+#endif
+    {
+        sigactionResult = sigaction(signal_id, &newAction, previousAction);
+    }
+
+    if (-1 == sigactionResult)
     {
         ASSERT("handle_signal: sigaction() call failed with error code %d (%s)\n",
             errno, strerror(errno));
@@ -1180,7 +1384,19 @@ Parameters :
 --*/
 void restore_signal(int signal_id, struct sigaction *previousAction)
 {
-    if (-1 == sigaction(signal_id, previousAction, NULL))
+    int sigactionResult;
+#if defined(__ANDROID__) && defined(__LP64__)
+    if (android_should_bypass_sigaction_hook(signal_id))
+    {
+        sigactionResult = android_sigaction_bypass(signal_id, previousAction, NULL);
+    }
+    else
+#endif
+    {
+        sigactionResult = sigaction(signal_id, previousAction, NULL);
+    }
+
+    if (-1 == sigactionResult)
     {
         ASSERT("restore_signal: sigaction() call failed with error code %d (%s)\n",
             errno, strerror(errno));
