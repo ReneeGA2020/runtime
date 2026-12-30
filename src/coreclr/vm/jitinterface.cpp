@@ -104,6 +104,34 @@ Volatile<int64_t> g_c100nsTicksInJit = 0;
 thread_local int64_t t_cbILJittedForThread = 0;
 thread_local int64_t t_cMethodsJittedForThread = 0;
 thread_local int64_t t_c100nsTicksInJitForThread = 0;
+static thread_local int t_runeCLRThreadJitMinOptsMode = 0;
+
+extern "C" int RuneCLRSetThreadJitMinOpts(int mode) noexcept
+{
+    if (mode < 0 || mode > 2)
+        return -1;
+    int previous = t_runeCLRThreadJitMinOptsMode;
+    t_runeCLRThreadJitMinOptsMode = mode;
+    return previous;
+}
+
+static bool RuneCLRShouldUseThreadJitMinOpts(MethodDesc* pMD) noexcept
+{
+    int mode = t_runeCLRThreadJitMinOptsMode;
+    if (mode == 0 || pMD == nullptr)
+        return false;
+    LoaderAllocator* pLA = pMD->GetLoaderAllocator();
+    if (pLA == nullptr || !pLA->IsCollectible())
+        return false;
+    if (mode == 2)
+        return true;
+    Module* pModule = pMD->GetModule();
+    if (pModule == nullptr || !pModule->IsCollectible())
+        return false;
+    PEAssembly* pPE = pModule->GetPEAssembly();
+    AssemblyBinder* pBinder = pPE != nullptr ? pPE->GetAssemblyBinder() : nullptr;
+    return pBinder != nullptr && pBinder->HasRuneCLREnvironmentGuard();
+}
 
 // This prevents tearing of 64 bit values on 32 bit systems
 static inline
@@ -10874,7 +10902,7 @@ static CORJIT_FLAGS GetCompileFlags(PrepareCodeConfig* prepareConfig, MethodDesc
         if (optType == OPT_RANDOM)
             optType = methodInfo->ILCodeSize % OPT_RANDOM;
 
-        if (g_pConfig->JitMinOpts())
+        if (g_pConfig->JitMinOpts() || RuneCLRShouldUseThreadJitMinOpts(ftn))
         {
             flags.Set(CORJIT_FLAGS::CORJIT_FLAG_MIN_OPT);
         }

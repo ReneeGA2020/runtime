@@ -87,6 +87,17 @@ CORECLR_HOSTING_API(coreclr_set_host_symbol_resolver,
             coreclr_host_symbol_resolver_fn resolver);
 
 //
+// Configure thread-local MinOpts (QuickJIT-equivalent fast JIT) for collectible
+// AssemblyLoadContext methods compiled on the calling thread.
+//   mode == 0 : disabled (normal JIT optimization, default)
+//   mode == 1 : protected author collectible ALCs only (HasRuneCLREnvironmentGuard)
+//   mode == 2 : all collectible ALCs
+// Returns the previous mode (0, 1, or 2), or -1 if mode is out of range.
+//
+CORECLR_HOSTING_API(coreclr_set_thread_jit_min_opts,
+            int mode);
+
+//
 // Shutdown CoreCLR. It unloads the app domain and stops the CoreCLR host.
 //
 // Parameters:

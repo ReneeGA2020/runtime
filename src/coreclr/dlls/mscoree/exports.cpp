@@ -283,6 +283,15 @@ int coreclr_set_host_symbol_resolver(void* moduleHandle, coreclr_host_symbol_res
 #endif
 }
 
+extern "C" int RuneCLRSetThreadJitMinOpts(int mode) noexcept;
+
+extern "C"
+DLLEXPORT
+int coreclr_set_thread_jit_min_opts(int mode)
+{
+    return RuneCLRSetThreadJitMinOpts(mode);
+}
+
 #ifdef FEATURE_GDBJIT
 GetInfoForMethodDelegate getInfoForMethodDelegate = NULL;
 extern "C" int coreclr_create_delegate(void*, unsigned int, const char*, const char*, const char*, void**);

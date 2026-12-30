@@ -4,6 +4,7 @@ coreclr_execute_assembly
 coreclr_initialize
 coreclr_set_error_writer
 coreclr_set_host_symbol_resolver
+coreclr_set_thread_jit_min_opts
 coreclr_shutdown
 coreclr_shutdown_2
 
