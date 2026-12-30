@@ -2874,6 +2874,23 @@ BOOL AppDomain::RemoveAssemblyFromCache(Assembly* pAssembly)
     return m_AssemblyCache.RemoveAssembly(pAssembly);
 }
 
+BOOL AppDomain::RemoveBinderFromCache(AssemblyBinder* pBinder)
+{
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_ANY;
+        PRECONDITION(CheckPointer(pBinder));
+    }
+    CONTRACTL_END;
+
+    GCX_PREEMP();
+    DomainCacheCrstHolderForGCCoop holder(this);
+
+    return m_AssemblyCache.RemoveBinder(pBinder);
+}
+
 BOOL AppDomain::IsCached(AssemblySpec *pSpec)
 {
     WRAPPER_NO_CONTRACT;
@@ -2890,22 +2907,23 @@ void AppDomain::GetParentAssemblyChain(Assembly *pStartAssembly, SString &chain,
 {
     STANDARD_VM_CONTRACT;
 
-    // Hold the lock for the entire chain build so that all Assembly*
-    // from the cache are safe from collectible ALC unload.
+    // Hold the lock for the chain walk so that all Assembly* looked up
+    // from the cache are safe from collectible ALC unload, using O(1)
+    // per-hop hash lookups instead of an O(N) full-cache scan.
     GCX_PREEMP();
     DomainCacheCrstHolderForGCCoop lock(this);
-
-    MapSHash<Assembly*, Assembly*> parentMap;
-    m_AssemblyCache.GetParentAssemblyMap(parentMap);
 
     Assembly *pWalkAssembly = pStartAssembly;
     for (int depth = 0; depth < maxDepth && pWalkAssembly != NULL; depth++)
     {
-        Assembly *pParent;
-        if (!parentMap.Lookup(pWalkAssembly, &pParent))
+        PEAssembly *pPE = pWalkAssembly->GetPEAssembly();
+        if (pPE == NULL)
             break;
 
-        if (pParent == pWalkAssembly)
+        AssemblySpec spec;
+        spec.InitializeSpec(pPE);
+        Assembly *pParent = m_AssemblyCache.LookupParentAssembly(&spec);
+        if (pParent == NULL || pParent == pWalkAssembly)
             break;
 
         StackSString parentName;
