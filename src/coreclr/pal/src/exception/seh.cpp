@@ -241,6 +241,26 @@ Return value:
     In case the exception was handled by calling a catch handler, it doesn't return at all.
 --*/
 BOOL
+SEHCanHandleHardwareException(PCONTEXT contextRecord, PEXCEPTION_RECORD exceptionRecord)
+{
+    if (IsInDebugBreak(exceptionRecord->ExceptionAddress))
+    {
+        return FALSE;
+    }
+
+    if (g_hardwareExceptionHandler != NULL)
+    {
+        _ASSERTE(g_safeExceptionCheckFunction != NULL);
+        if (g_safeExceptionCheckFunction(contextRecord, exceptionRecord))
+        {
+            return TRUE;
+        }
+    }
+
+    return CatchHardwareExceptionHolder::IsEnabled() ? TRUE : FALSE;
+}
+
+BOOL
 SEHProcessException(PAL_SEHException* exception)
 {
     g_SEHProcessExceptionReturnAddress = _ReturnAddress();

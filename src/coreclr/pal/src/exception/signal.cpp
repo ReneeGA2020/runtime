@@ -80,6 +80,7 @@ static void sigquit_handler(int code, siginfo_t *siginfo, void *context);
 static void sigabrt_handler(int code, siginfo_t *siginfo, void *context);
 
 static bool common_signal_handler(int code, siginfo_t *siginfo, void *sigcontext, int numParams, ...);
+static void invoke_previous_action(struct sigaction* action, int code, siginfo_t *siginfo, void *context, bool signalRestarts = true);
 
 static void handle_signal(int signal_id, SIGFUNC sigfunc, struct sigaction *previousAction, int additionalFlags = 0, bool skipIgnored = false);
 static void restore_signal(int signal_id, struct sigaction *previousAction);
@@ -272,6 +273,118 @@ static int android_sigaction_bypass(int signal_id, const struct sigaction *newAc
     return sigaction(signal_id, newAction, oldAction);
 #endif
 }
+
+#if defined(__aarch64__) && !HAVE_MACH_EXCEPTIONS
+
+struct AndroidDeferredSignalState
+{
+    volatile int inUse;
+    siginfo_t siginfo;
+    ucontext_t ucontext;
+};
+
+static AndroidDeferredSignalState g_android_deferred_signals[16];
+
+// Runs in normal user mode on the faulting thread's original stack AFTER sigsegv_handler
+// returns through rt_sigreturn. Returning through rt_sigreturn first is critical under
+// binary translators such as Intel Houdini, which maintain a small fixed-depth per-thread
+// signal-delivery frame stack and stop delivering SIGSEGV if handlers unwind directly out
+// of the signal frame without executing rt_sigreturn.
+extern "C" void android_deferred_sigsegv_worker(int code, AndroidDeferredSignalState* slot)
+{
+    siginfo_t localSiginfo = slot->siginfo;
+    ucontext_t localUcontext = slot->ucontext;
+    __sync_lock_release(&slot->inUse);
+
+    PAL_UnmaskActivationSignal();
+
+    if (common_signal_handler(code, &localSiginfo, &localUcontext, 2, (size_t)0, (size_t)localSiginfo.si_addr))
+    {
+        CONTEXT resumeContext;
+        RtlCaptureContext(&resumeContext);
+        ULONG contextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
+        CONTEXTFromNativeContext(&localUcontext, &resumeContext, contextFlags);
+        RtlRestoreContext(&resumeContext, NULL);
+    }
+
+    invoke_previous_action(&g_previous_sigsegv, code, &localSiginfo, &localUcontext);
+
+    CONTEXT resumeContext;
+    RtlCaptureContext(&resumeContext);
+    ULONG contextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
+    CONTEXTFromNativeContext(&localUcontext, &resumeContext, contextFlags);
+    RtlRestoreContext(&resumeContext, NULL);
+}
+
+static bool android_try_defer_sigsegv_to_original_stack(int code, siginfo_t *siginfo, void *context)
+{
+    if (siginfo == NULL || context == NULL)
+    {
+        return false;
+    }
+
+    ucontext_t *ucontext = (ucontext_t *)context;
+    size_t faultSp = (size_t)MCREG_Sp(ucontext->uc_mcontext);
+    if (faultSp < 256 || !IS_ALIGNED(faultSp, 8))
+    {
+        return false;
+    }
+
+    CONTEXT checkContext;
+    memset(&checkContext, 0, sizeof(checkContext));
+    checkContext.Pc = (DWORD64)GetNativeContextPC(ucontext);
+
+    EXCEPTION_RECORD checkRecord;
+    memset(&checkRecord, 0, sizeof(checkRecord));
+    checkRecord.ExceptionCode = CONTEXTGetExceptionCodeForSignal(siginfo, ucontext);
+    checkRecord.ExceptionAddress = GetNativeContextPC(ucontext);
+
+    if (!SEHCanHandleHardwareException(&checkContext, &checkRecord))
+    {
+        return false;
+    }
+
+    AndroidDeferredSignalState *slot = NULL;
+    for (size_t i = 0; i < ARRAY_SIZE(g_android_deferred_signals); i++)
+    {
+        if (__sync_bool_compare_and_swap(&g_android_deferred_signals[i].inUse, 0, 1))
+        {
+            slot = &g_android_deferred_signals[i];
+            break;
+        }
+    }
+
+    if (slot == NULL)
+    {
+        return false;
+    }
+
+    slot->siginfo = *siginfo;
+    slot->ucontext = *ucontext;
+
+    // Build the exact same fake unwind frame expected by CallSignalHandlerWrapper0/8
+    // on the original thread stack, then redirect ucontext so rt_sigreturn resumes in
+    // android_deferred_sigsegv_worker outside the OS/translator signal frame.
+    size_t customSp = ALIGN_DOWN(faultSp - 128, 16);
+    size_t fakeFrameReturnAddress = IS_ALIGNED(faultSp, 16)
+        ? (size_t)SignalHandlerWorkerReturnOffset0 + (size_t)CallSignalHandlerWrapper0
+        : (size_t)SignalHandlerWorkerReturnOffset8 + (size_t)CallSignalHandlerWrapper8;
+
+    size_t *sp = (size_t *)customSp;
+    *--sp = (size_t)MCREG_Pc(ucontext->uc_mcontext);
+    *--sp = (size_t)MCREG_Fp(ucontext->uc_mcontext);
+
+    ucontext->uc_mcontext.sp = (uint64_t)sp;
+    ucontext->uc_mcontext.regs[29] = (uint64_t)sp;
+    ucontext->uc_mcontext.regs[30] = (uint64_t)fakeFrameReturnAddress;
+    ucontext->uc_mcontext.pc = (uint64_t)android_deferred_sigsegv_worker;
+    ucontext->uc_mcontext.regs[0] = (uint64_t)code;
+    ucontext->uc_mcontext.regs[1] = (uint64_t)slot;
+
+    return true;
+}
+
+#endif // defined(__aarch64__) && !HAVE_MACH_EXCEPTIONS
 
 #endif // defined(__ANDROID__) && defined(__LP64__)
 
@@ -575,7 +688,7 @@ Parameters :
 
     (no return value)
 --*/
-static void invoke_previous_action(struct sigaction* action, int code, siginfo_t *siginfo, void *context, bool signalRestarts = true)
+static void invoke_previous_action(struct sigaction* action, int code, siginfo_t *siginfo, void *context, bool signalRestarts)
 {
     _ASSERTE(action != NULL);
 
@@ -914,6 +1027,12 @@ static void sigsegv_handler(int code, siginfo_t *siginfo, void *context)
             // Now that we know the SIGSEGV didn't happen due to a stack overflow, execute the common
             // hardware signal handler on the original stack.
 
+#if defined(__ANDROID__) && defined(__aarch64__)
+            if (GetCurrentPalThread() && android_try_defer_sigsegv_to_original_stack(code, siginfo, context))
+            {
+                return;
+            }
+#endif
 #if HAVE_SIGALTSTACK
             if (GetCurrentPalThread() && IsRunningOnAlternateStack(context))
             {

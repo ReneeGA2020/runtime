@@ -69,6 +69,9 @@ Return value:
 BOOL
 SEHProcessException(PAL_SEHException* exception);
 
+BOOL
+SEHCanHandleHardwareException(PCONTEXT contextRecord, PEXCEPTION_RECORD exceptionRecord);
+
 /*++
 Function:
     AllocateExceptionRecords
