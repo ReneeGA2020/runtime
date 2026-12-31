@@ -212,6 +212,27 @@ namespace System.Reflection
         [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "RuneCLRReflectionPolicy_GetStackLoadContext")]
         private static partial int RuneCLR_GetStackLoadContextNative(int skip, ObjectHandleOnStack context);
 
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "RuneCLRReflectionPolicy_CaptureCallerAssemblies")]
+        private static partial int RuneCLR_CaptureCallerAssembliesNative(ObjectHandleOnStack callerAssemblies);
+
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "RuneCLRReflectionPolicy_IsValueTypeEqualsCaller")]
+        private static partial int RuneCLR_IsValueTypeEqualsCallerNative();
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int RuneCLR_CaptureCallerAssembliesV1(Assembly?[] callerAssemblies)
+        {
+            if (callerAssemblies is null || callerAssemblies.Length == 0)
+                return -1;
+            object? arr = callerAssemblies;
+            return RuneCLR_CaptureCallerAssembliesNative(ObjectHandleOnStack.Create(ref arr));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int RuneCLR_IsValueTypeEqualsCallerV1() =>
+            RuneCLR_IsValueTypeEqualsCallerNative();
+
         private static IDisposable RuneCLR_EnterReflectionPolicy(Action<MemberInfo, object?, object?[]?, int> check)
         {
             ArgumentNullException.ThrowIfNull(check);

@@ -114,6 +114,8 @@ extern "C" INT32 QCALLTYPE AssemblyNative_RuneCLRGetExecutionPolicyVersion(QCall
 extern "C" INT32 QCALLTYPE AssemblyNative_RuneCLRGetExecutionPolicy(INT_PTR ptrNativeAssemblyBinder, QCallExceptionStatus* qcallError);
 extern "C" INT64 QCALLTYPE AssemblyNative_RuneCLRDeadline(INT_PTR ptrNativeAssemblyBinder, INT32 operation, INT64 value, INT32 interval, QCallExceptionStatus* qcallError);
 extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 skip, QCall::ObjectHandleOnStack retContext, QCallExceptionStatus* qcallError);
+extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_CaptureCallerAssemblies(QCall::ObjectHandleOnStack callerAssemblies, QCallExceptionStatus* qcallError);
+extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_IsValueTypeEqualsCaller(QCallExceptionStatus* qcallError);
 
 extern "C" void QCALLTYPE AssemblyNative_PrepareForAssemblyLoadContextRelease(INT_PTR ptrNativeAssemblyBinder, INT_PTR ptrManagedStrongAssemblyLoadContext, QCallExceptionStatus* qcallError);
 

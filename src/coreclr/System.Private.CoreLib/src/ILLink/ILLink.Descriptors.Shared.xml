@@ -6,6 +6,8 @@
       <method name="RuneCLR_EnterReflectionPolicy" />
       <method name="RuneCLR_CreateReflectionPolicySession" />
       <method name="RuneCLR_CreateReflectionPolicySessionFixed" />
+      <method name="RuneCLR_CaptureCallerAssembliesV1" />
+      <method name="RuneCLR_IsValueTypeEqualsCallerV1" />
     </type>
     <type fullname="System.Runtime.Loader.AssemblyLoadContext">
       <!-- Private RuneCLR experiment bridge, invoked by trusted host reflection. -->

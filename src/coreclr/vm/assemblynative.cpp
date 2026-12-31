@@ -1694,6 +1694,345 @@ extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_GetStackLoadContext(INT32 ski
     return status;
 }
 
+static constexpr int RUNECLR_MAX_CALLER_ASSEMBLIES = 16;
+
+struct RuneCLRCallerAssemblyData
+{
+    Assembly* assemblies[RUNECLR_MAX_CALLER_ASSEMBLIES];
+    int count;
+    int capacity;
+    BOOL reachedNonDefault;
+    BOOL overflowed;
+    BOOL failedClosed;
+};
+
+static bool RuneCLRCaptureCallerMethod(RuneCLRCallerAssemblyData* pData, MethodDesc* pMethod)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    if (pMethod == NULL)
+        return true;
+
+    if (pMethod->IsLCGMethod())
+    {
+        pData->failedClosed = TRUE;
+        return false;
+    }
+
+    MethodTable* pMT = pMethod->GetMethodTable();
+    Module* pModule = pMethod->GetModule();
+    Assembly* pAssembly = pModule != NULL ? pModule->GetAssembly() : NULL;
+    if (pMT == NULL || pModule == NULL || pAssembly == NULL || pAssembly->IsDynamic())
+    {
+        pData->failedClosed = TRUE;
+        return false;
+    }
+
+    if (pData->count > 0 && pData->assemblies[pData->count - 1] == pAssembly)
+        return true;
+
+    if (pData->count >= pData->capacity)
+    {
+        pData->overflowed = TRUE;
+        return false;
+    }
+
+    pData->assemblies[pData->count++] = pAssembly;
+
+    PEAssembly* pPEAssembly = pModule->GetPEAssembly();
+    AssemblyBinder* pBinder = pPEAssembly != NULL ? pPEAssembly->GetAssemblyBinder() : NULL;
+    if (pBinder != NULL && !pBinder->IsDefault())
+    {
+        pData->reachedNonDefault = TRUE;
+        return false;
+    }
+    return true;
+}
+
+static StackWalkAction RuneCLRCaptureCallerCallback(CrawlFrame* pCf, void* pData)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    RuneCLRCallerAssemblyData* pCapture = (RuneCLRCallerAssemblyData*)pData;
+#ifdef FEATURE_INTERPRETER
+    if (!pCf->IsFrameless())
+    {
+        Frame* pFrame = pCf->GetFrame();
+        if (pFrame != NULL && pFrame->GetFrameIdentifier() == FrameIdentifier::InterpreterFrame)
+        {
+            InterpMethodContextFrame* pCur = ((InterpreterFrame*)pFrame)->GetTopInterpMethodContextFrame();
+            while (pCur != NULL)
+            {
+                if (pCur->startIp != NULL && pCur->startIp->Method != NULL)
+                {
+                    if (!RuneCLRCaptureCallerMethod(pCapture, pCur->startIp->Method->methodHnd))
+                        return SWA_ABORT;
+                }
+                pCur = pCur->pParent;
+            }
+            return SWA_CONTINUE;
+        }
+        return SWA_CONTINUE;
+    }
+#else
+    if (!pCf->IsFrameless())
+        return SWA_CONTINUE;
+#endif
+    return RuneCLRCaptureCallerMethod(pCapture, pCf->GetFunction()) ? SWA_CONTINUE : SWA_ABORT;
+}
+
+// Zero-allocation caller-assembly capture for RuneCLR trusted-framework reflection checks.
+// Returns: >=0 count of consecutive-deduplicated Assembly objects written into callerAssemblies
+// up to and including the first non-default ALC frame; -1 fail-closed (dynamic/unresolvable
+// frame or walk failure); -2 buffer full before reaching a non-default ALC.
+extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_CaptureCallerAssemblies(QCall::ObjectHandleOnStack callerAssemblies, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    INT32 result = -1;
+
+    BEGIN_QCALL;
+    {
+        GCX_COOP();
+
+        PTRARRAYREF arr = (PTRARRAYREF)callerAssemblies.Get();
+        if (arr != NULL)
+        {
+            int capacity = (int)arr->GetNumComponents();
+            if (capacity > RUNECLR_MAX_CALLER_ASSEMBLIES)
+                capacity = RUNECLR_MAX_CALLER_ASSEMBLIES;
+            if (capacity > 0)
+            {
+                RuneCLRCallerAssemblyData data = {};
+                data.capacity = capacity;
+
+                Thread* pThread = GetThread();
+                if (pThread != NULL)
+                {
+                    StackWalkAction walk = pThread->StackWalkFrames(
+                        RuneCLRCaptureCallerCallback,
+                        &data,
+                        SKIPFUNCLETS | QUICKUNWIND | NO_INTERP_FRAME_EXPANSION,
+                        PTR_NULL);
+
+                    if (data.failedClosed)
+                    {
+                        result = -1;
+                    }
+                    else if (data.overflowed)
+                    {
+                        result = -2;
+                    }
+                    else if (walk == SWA_CONTINUE || data.reachedNonDefault)
+                    {
+                        GCPROTECT_BEGIN(arr);
+                        for (int i = 0; i < data.count; i++)
+                        {
+                            OBJECTREF asmObj = data.assemblies[i]->GetExposedObject();
+                            arr->SetAt(i, asmObj);
+                        }
+                        GCPROTECT_END();
+                        result = data.count;
+                    }
+                }
+            }
+        }
+    }
+    END_QCALL;
+
+    return result;
+}
+
+struct RuneCLRValueTypeEqualsData
+{
+    BOOL inGuard;
+    BOOL matched;
+};
+
+static bool RuneCLRIsGuardOrFieldGetValueMethod(MethodDesc* pMethod, bool* pIsHelperSelf)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    *pIsHelperSelf = false;
+    if (pMethod == NULL || pMethod->IsLCGMethod())
+        return false;
+
+    MethodTable* pMT = pMethod->GetMethodTable();
+    Module* pModule = pMethod->GetModule();
+    Assembly* pAssembly = pModule != NULL ? pModule->GetAssembly() : NULL;
+    if (pMT == NULL || pModule == NULL || pAssembly == NULL || !pAssembly->IsSystem())
+        return false;
+
+    IMDInternalImport* pImport = pMT->GetMDImport();
+    if (pImport == NULL)
+        return false;
+
+    LPCUTF8 szName = NULL;
+    LPCUTF8 szNamespace = NULL;
+    if (FAILED(pImport->GetNameOfTypeDef(pMT->GetCl(), &szName, &szNamespace)) || szName == NULL)
+        return false;
+
+    LPCUTF8 szMethod = pMethod->GetName();
+    if (szMethod == NULL)
+        return false;
+
+    if (szNamespace != NULL && strcmp(szNamespace, "System.Reflection") == 0)
+    {
+        if (strcmp(szName, "RuneCLRReflectionPolicy") == 0)
+        {
+            if (strcmp(szMethod, "RuneCLR_IsValueTypeEqualsCallerV1") == 0)
+            {
+                *pIsHelperSelf = true;
+                return false;
+            }
+            return true;
+        }
+        if ((strcmp(szName, "RtFieldInfo") == 0 || strcmp(szName, "RuntimeFieldInfo") == 0)
+            && strcmp(szMethod, "GetValue") == 0)
+        {
+            return true;
+        }
+    }
+    else if (strcmp(szName, "Session") == 0)
+    {
+        mdTypeDef tdEnclosing = mdTypeDefNil;
+        if (SUCCEEDED(pImport->GetNestedClassProps(pMT->GetCl(), &tdEnclosing)))
+        {
+            LPCUTF8 szEncName = NULL;
+            LPCUTF8 szEncNs = NULL;
+            if (SUCCEEDED(pImport->GetNameOfTypeDef(tdEnclosing, &szEncName, &szEncNs))
+                && szEncName != NULL && szEncNs != NULL
+                && strcmp(szEncNs, "System.Reflection") == 0
+                && strcmp(szEncName, "RuneCLRReflectionPolicy") == 0)
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+static bool RuneCLRCheckValueTypeEqualsMethod(RuneCLRValueTypeEqualsData* pData, MethodDesc* pMethod)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    if (pMethod == NULL)
+        return true;
+
+    bool isHelperSelf = false;
+    bool isGuard = RuneCLRIsGuardOrFieldGetValueMethod(pMethod, &isHelperSelf);
+    if (!pData->inGuard)
+    {
+        if (!isHelperSelf && isGuard)
+            pData->inGuard = TRUE;
+        return true;
+    }
+
+    if (isGuard)
+        return true;
+
+    if (!pMethod->IsLCGMethod())
+    {
+        MethodTable* pMT = pMethod->GetMethodTable();
+        LPCUTF8 szMethod = pMethod->GetName();
+        if (pMT != NULL && pMT == g_pValueTypeClass && szMethod != NULL && strcmp(szMethod, "Equals") == 0)
+            pData->matched = TRUE;
+    }
+    return false;
+}
+
+static StackWalkAction RuneCLRValueTypeEqualsCallback(CrawlFrame* pCf, void* pData)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    RuneCLRValueTypeEqualsData* pState = (RuneCLRValueTypeEqualsData*)pData;
+#ifdef FEATURE_INTERPRETER
+    if (!pCf->IsFrameless())
+    {
+        Frame* pFrame = pCf->GetFrame();
+        if (pFrame != NULL && pFrame->GetFrameIdentifier() == FrameIdentifier::InterpreterFrame)
+        {
+            InterpMethodContextFrame* pCur = ((InterpreterFrame*)pFrame)->GetTopInterpMethodContextFrame();
+            while (pCur != NULL)
+            {
+                if (pCur->startIp != NULL && pCur->startIp->Method != NULL)
+                {
+                    if (!RuneCLRCheckValueTypeEqualsMethod(pState, pCur->startIp->Method->methodHnd))
+                        return SWA_ABORT;
+                }
+                pCur = pCur->pParent;
+            }
+            return SWA_CONTINUE;
+        }
+        return SWA_CONTINUE;
+    }
+#else
+    if (!pCf->IsFrameless())
+        return SWA_CONTINUE;
+#endif
+    return RuneCLRCheckValueTypeEqualsMethod(pState, pCf->GetFunction()) ? SWA_CONTINUE : SWA_ABORT;
+}
+
+// Zero-allocation check that the immediate caller above RuneCLRReflectionPolicy /
+// RtFieldInfo.GetValue is System.ValueType.Equals in CoreLib.
+extern "C" INT32 QCALLTYPE RuneCLRReflectionPolicy_IsValueTypeEqualsCaller(QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    INT32 result = 0;
+
+    BEGIN_QCALL;
+    {
+        GCX_COOP();
+
+        Thread* pThread = GetThread();
+        if (pThread != NULL)
+        {
+            RuneCLRValueTypeEqualsData state = {};
+            pThread->StackWalkFrames(
+                RuneCLRValueTypeEqualsCallback,
+                &state,
+                SKIPFUNCLETS | QUICKUNWIND | NO_INTERP_FRAME_EXPANSION,
+                PTR_NULL);
+            result = state.matched ? 1 : 0;
+        }
+    }
+    END_QCALL;
+
+    return result;
+}
+
 /*static*/
 extern "C" void QCALLTYPE AssemblyNative_PrepareForAssemblyLoadContextRelease(INT_PTR ptrNativeAssemblyBinder, INT_PTR ptrManagedStrongAssemblyLoadContext, QCallExceptionStatus* qcallError)
 {
