@@ -1,0 +1,127 @@
+name: RuneCLR CI
+
+on:
+  push:
+    branches:
+      - runeclr/dev
+  pull_request:
+    branches:
+      - runeclr/dev
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Build configuration (Release or Checked)"
+        required: false
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Checked
+      run_windows_build:
+        description: "Also run Windows x64 CoreCLR+CoreLib interpreter build"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runeclr-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x64-coreclr-interp:
+    if: github.repository == 'ReneeGA2020/runtime'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+    steps:
+      - name: Free disk space on hosted runner
+        run: |
+          df -h
+          sudo rm -rf             /usr/share/dotnet             /opt/ghc             /usr/local/.ghcup             /usr/local/lib/android             /usr/local/share/boost             /opt/hostedtoolcache/CodeQL             /usr/share/swift
+          df -h
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install native build dependencies
+        run: |
+          sudo ./eng/common/native/install-dependencies.sh
+
+      - name: Build CoreCLR (with interpreter) and Libraries
+        run: |
+          ./build.sh -subset clr+libs -c "${BUILD_CONFIG}" -arch x64 -clrinterpreter -ci
+
+      - name: Run System.Runtime.Loader.Tests
+        run: |
+          ./dotnet.sh build src/libraries/System.Runtime.Loader/tests/System.Runtime.Loader.Tests.csproj             /t:Test -c "${BUILD_CONFIG}" /p:RuntimeConfiguration="${BUILD_CONFIG}" /p:ArchiveTests=false
+
+      - name: Run System.Runtime.Extensions.Tests (AppDomain & AssemblyResolve)
+        run: |
+          ./dotnet.sh build src/libraries/System.Runtime/tests/System.Runtime.Extensions.Tests/System.Runtime.Extensions.Tests.csproj             /t:Test -c "${BUILD_CONFIG}" /p:RuntimeConfiguration="${BUILD_CONFIG}" /p:ArchiveTests=false             /p:XUnitMethodName=System.Tests.AppDomainTests
+
+      - name: Run System.Buffers.Tests (ArrayPool)
+        run: |
+          ./dotnet.sh build src/libraries/System.Runtime/tests/System.Buffers.Tests/System.Buffers.Tests.csproj             /t:Test -c "${BUILD_CONFIG}" /p:RuntimeConfiguration="${BUILD_CONFIG}" /p:ArchiveTests=false
+
+      - name: Run System.Text.Json CollectibleAccessorTests
+        run: |
+          ./dotnet.sh build src/libraries/System.Text.Json/tests/System.Text.Json.Tests/System.Text.Json.Tests.csproj             /t:Test -c "${BUILD_CONFIG}" /p:RuntimeConfiguration="${BUILD_CONFIG}" /p:ArchiveTests=false             /p:XUnitClassName=System.Text.Json.Serialization.Tests.CollectibleAccessorTests
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runeclr-linux-x64-logs-${{ github.run_id }}
+          path: |
+            artifacts/log/**/*.binlog
+            artifacts/TestResults/**/*.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows-x64-coreclr-interp-build:
+    if: github.repository == 'ReneeGA2020/runtime' && (github.event_name != 'workflow_dispatch' || inputs.run_windows_build)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+    steps:
+      - name: Free disk space on hosted runner
+        shell: pwsh
+        run: |
+          Get-PSDrive C
+          $paths = @(
+            "C:\Android",
+            "C:\ProgramData\Microsoft\AndroidNDK",
+            "C:\hostedtoolcache\windows\CodeQL"
+          )
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p
+            }
+          }
+          Get-PSDrive C
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Build CoreCLR (with interpreter) and CoreLib on Windows x64
+        shell: cmd
+        run: |
+          build.cmd -subset clr.runtime+clr.corelib -c %BUILD_CONFIG% -arch x64 -clrinterpreter -ci
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runeclr-windows-x64-logs-${{ github.run_id }}
+          path: artifacts/log/**/*.binlog
+          if-no-files-found: ignore
+          retention-days: 7
