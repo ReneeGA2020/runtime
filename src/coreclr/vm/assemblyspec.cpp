@@ -519,6 +519,7 @@ void AssemblySpecBindingCache::Clear()
     }
 
     m_map.Clear();
+    m_parentMap.RemoveAll();
 }
 
 void AssemblySpecBindingCache::Init(CrstBase *pCrst, LoaderHeap *pHeap)
@@ -666,7 +667,7 @@ PEAssembly *AssemblySpecBindingCache::LookupFile(AssemblySpec *pSpec, BOOL fThro
 // The binding cache may contain multiple entries for the same assembly
 // (bound under different AssemblySpecs), possibly with a different parent.
 // The first match found during iteration wins, so the map is best-effort.
-Assembly *AssemblySpecBindingCache::LookupParentAssembly(AssemblySpec *pSpec)
+Assembly *AssemblySpecBindingCache::LookupParentAssembly(Assembly *pAssembly)
 {
     CONTRACTL
     {
@@ -674,15 +675,15 @@ Assembly *AssemblySpecBindingCache::LookupParentAssembly(AssemblySpec *pSpec)
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
-        PRECONDITION(pSpec != NULL);
+        PRECONDITION(pAssembly != NULL);
     }
     CONTRACTL_END;
 
-    AssemblyBinding *entry = LookupInternal(pSpec, /* fThrow */ FALSE);
-    if (entry == (AssemblyBinding *)INVALIDENTRY || entry->IsError())
+    Assembly *pParent = NULL;
+    if (!m_parentMap.Lookup(pAssembly, &pParent))
         return NULL;
 
-    return entry->GetParentAssembly();
+    return pParent;
 }
 
 void AssemblySpecBindingCache::GetParentAssemblyMap(MapSHash<Assembly*, Assembly*> &parentMap)
@@ -844,6 +845,12 @@ BOOL AssemblySpecBindingCache::StoreAssembly(AssemblySpec *pSpec, Assembly *pAss
 
         abHolder.SuppressRelease();
 
+        Assembly* pParent = entry->GetParentAssembly();
+        if (pParent != NULL && pParent != pAssembly && m_parentMap.LookupPtr(pAssembly) == NULL)
+        {
+            m_parentMap.Add(pAssembly, pParent);
+        }
+
         STRESS_LOG2(LF_CLASSLOADER,LL_INFO10,"StorePEAssembly (StoreAssembly): Add cached entry (%p) with PEAssembly %p\n",entry,pAssembly->GetPEAssembly());
         _ASSERTE(UnsafeContains(this, pSpec) && UnsafeVerifyLookupAssembly(this, pSpec, pAssembly));
         return TRUE;
@@ -868,6 +875,15 @@ BOOL AssemblySpecBindingCache::StoreAssembly(AssemblySpec *pSpec, Assembly *pAss
                     && pAssembly->GetPEAssembly()->Equals(entry->GetFile()))
                 {
                     entry->SetAssembly(pAssembly);
+                    Assembly* pParent = entry->GetParentAssembly();
+                    if (pParent == NULL)
+                    {
+                        pParent = pSpec->GetParentAssembly();
+                    }
+                    if (pParent != NULL && pParent != pAssembly && m_parentMap.LookupPtr(pAssembly) == NULL)
+                    {
+                        m_parentMap.Add(pAssembly, pParent);
+                    }
                     _ASSERTE(UnsafeContains(this, pSpec) && UnsafeVerifyLookupAssembly(this, pSpec, pAssembly));
                     return TRUE;
                 }
@@ -1082,6 +1098,16 @@ BOOL AssemblySpecBindingCache::RemoveLoaderAllocator(LoaderAllocator* pLoaderAll
             }
         }
         ++i;
+    }
+
+    for (MapSHashWithRemove<Assembly*, Assembly*>::Iterator it = m_parentMap.Begin(), end = m_parentMap.End(); it != end; ++it)
+    {
+        const KeyValuePair<Assembly*, Assembly*>& kv = *it;
+        if (kv.Key()->GetLoaderAllocator() == pLoaderAllocator ||
+            kv.Value()->GetLoaderAllocator() == pLoaderAllocator)
+        {
+            m_parentMap.RemovePtr(const_cast<KeyValuePair<Assembly*, Assembly*>*>(&kv));
+        }
     }
 
     return result;

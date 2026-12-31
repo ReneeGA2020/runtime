@@ -80,7 +80,7 @@ jobs:
           name: runeclr-linux-x64-logs-${{ github.run_id }}
           path: |
             artifacts/log/**/*.binlog
-            artifacts/TestResults/**/*.xml
+            artifacts/bin/**/testResults.xml
           if-no-files-found: ignore
           retention-days: 7
 

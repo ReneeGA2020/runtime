@@ -336,6 +336,7 @@ class AssemblySpecBindingCache
 
     PtrHashMap m_map;
     LoaderHeap *m_pHeap;
+    MapSHashWithRemove<Assembly*, Assembly*> m_parentMap;
 
     AssemblySpecBindingCache::AssemblyBinding* LookupInternal(AssemblySpec* pSpec, BOOL fThrow = FALSE);
 
@@ -352,7 +353,7 @@ class AssemblySpecBindingCache
     Assembly *LookupAssembly(AssemblySpec *pSpec, BOOL fThrow=TRUE);
     PEAssembly *LookupFile(AssemblySpec *pSpec, BOOL fThrow = TRUE);
     void GetParentAssemblyMap(MapSHash<Assembly*, Assembly*> &parentMap);
-    Assembly *LookupParentAssembly(AssemblySpec *pSpec);
+    Assembly *LookupParentAssembly(Assembly *pAssembly);
 
     BOOL StoreAssembly(AssemblySpec *pSpec, Assembly *pAssembly);
     BOOL StorePEAssembly(AssemblySpec *pSpec, PEAssembly *pPEAssembly);

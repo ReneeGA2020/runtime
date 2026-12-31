@@ -2899,13 +2899,7 @@ void AppDomain::GetParentAssemblyChain(Assembly *pStartAssembly, SString &chain,
     Assembly *pWalkAssembly = pStartAssembly;
     for (int depth = 0; depth < maxDepth && pWalkAssembly != NULL; depth++)
     {
-        PEAssembly *pPE = pWalkAssembly->GetPEAssembly();
-        if (pPE == NULL)
-            break;
-
-        AssemblySpec spec;
-        spec.InitializeSpec(pPE);
-        Assembly *pParent = m_AssemblyCache.LookupParentAssembly(&spec);
+        Assembly *pParent = m_AssemblyCache.LookupParentAssembly(pWalkAssembly);
         if (pParent == NULL || pParent == pWalkAssembly)
             break;
 
