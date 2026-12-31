@@ -45,7 +45,12 @@
 extern "C"
 {
     FCDECL0(FC_BOOL_RET, RuntimeHelpers_TryEnsureSufficientExecutionStack);
+    FCDECL0(UINT_PTR, RuntimeHelpers_RuneCLRGetStackGuardLimit);
 }
+
+bool IsRuneCLRProtectedJitStackGuardEnabled() noexcept;
+void SetRuneCLRProtectedJitStackGuardEnabled(bool enabled) noexcept;
+extern "C" void QCALLTYPE AppContext_SetRuneCLRProtectedJitStackGuard(BOOL enabled, QCallExceptionStatus* qcallError);
 
 extern "C" void QCALLTYPE ReflectionInvocation_CompileMethod(MethodDesc * pMD, QCallExceptionStatus* qcallError);
 

@@ -600,6 +600,17 @@ HRESULT CorHost2::CreateAppDomainWithManager(
             extern void ParseUseEntryPointFilter(LPCWSTR value);
             ParseUseEntryPointFilter(pPropertyValues[i]);
         }
+        else
+        if (u16_strcmp(pPropertyNames[i], W("RuneCLR.EnableProtectedJitStackGuard")) == 0)
+        {
+            extern void SetRuneCLRProtectedJitStackGuardEnabled(bool enabled) noexcept;
+            SetRuneCLRProtectedJitStackGuardEnabled(
+                pPropertyValues[i] != NULL &&
+                (u16_strcmp(pPropertyValues[i], W("true")) == 0 ||
+                 u16_strcmp(pPropertyValues[i], W("TRUE")) == 0 ||
+                 u16_strcmp(pPropertyValues[i], W("True")) == 0 ||
+                 u16_strcmp(pPropertyValues[i], W("1")) == 0));
+        }
     }
 
     pDomain->SetNativeDllSearchDirectories(pwzNativeDllSearchDirectories);

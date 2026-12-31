@@ -1793,6 +1793,12 @@ void HelperCallProperties::init()
                 exceptions = ExceptionSetFlags::None;
                 break;
 
+            case CORINFO_HELP_RUNECLR_STACK_GUARD:
+                // Throws InsufficientExecutionStackException when stack headroom is exhausted;
+                // does not mutate user heap state.
+                mutatesHeap = false;
+                break;
+
             // Monitor enter/exit are full memory barriers and write *lockTaken.
             case CORINFO_HELP_MON_ENTER:
             case CORINFO_HELP_MON_EXIT:

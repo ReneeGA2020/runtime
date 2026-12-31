@@ -98,6 +98,7 @@
 static const Entry s_RuntimeHelpers[] =
 {
     DllImportEntry(AppContext_SetFirstChanceExceptionHandler)
+    DllImportEntry(AppContext_SetRuneCLRProtectedJitStackGuard)
     DllImportEntry(AppContext_TryGetHostPropertyValue)
     DllImportEntry(AppDomain_CreateDynamicAssembly)
     DllImportEntry(AppendExceptionStackFrame)
@@ -610,6 +611,7 @@ static const Entry s_RuntimeHelpers[] =
     DllImportEntry(RuntimeHelpers_ContentEquals)
     DllImportEntry(RuntimeHelpers_GetTailCallArgBuffer)
     DllImportEntry(RuntimeHelpers_GetTailCallInfo)
+    DllImportEntry(RuntimeHelpers_RuneCLRGetStackGuardLimit)
     DllImportEntry(RuntimeHelpers_TryEnsureSufficientExecutionStack)
     DllImportEntry(RuntimeHelpers_TryGetHashCode)
     DllImportEntry(RuntimeMethodHandle_ConstructInstantiation)

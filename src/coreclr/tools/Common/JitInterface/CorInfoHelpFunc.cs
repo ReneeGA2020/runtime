@@ -295,6 +295,7 @@ namespace Internal.JitInterface
         CORINFO_HELP_ALLOC_CONTINUATION_CLASS,
 
         CORINFO_HELP_WASM_PROF_SAMPLEPOINT,     // WASM only: cooperative EventPipe CPU-sampling samplepoint
+        CORINFO_HELP_RUNECLR_STACK_GUARD,       // Protected JIT author method entry soft stack overflow check
 
         CORINFO_HELP_COUNT,
     }

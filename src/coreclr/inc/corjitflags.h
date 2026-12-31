@@ -67,6 +67,7 @@ public:
         CORJIT_FLAG_VERIFY_GC_MODE_TRANSITIONS = 32, // The JIT should emit the diagnostic helpers that verify GC mode transitions are legal
         CORJIT_FLAG_INTERPRET_REQUIRED       = 34, // VM requires this IL body to be interpreted; skipping must not fall back to native compilation
         CORJIT_FLAG_WASM_MANAGED_HELPER    = 33, // Store a constant CoreLib frame identity instead of the incoming portable entrypoint
+        CORJIT_FLAG_RUNECLR_STACK_GUARD    = 35, // Protected JIT author method: emit soft stack overflow guard on non-leaf entry
     };
 
     CORJIT_FLAGS()

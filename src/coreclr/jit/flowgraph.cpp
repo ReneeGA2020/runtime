@@ -2529,6 +2529,73 @@ PhaseStatus Compiler::fgAddInternal()
         }
     }
 
+    // Protected JIT author methods: determine before adding synthetic sync/pinvoke calls
+    // whether this post-inlining body can still grow the call stack (non-leaf / cctor / stackalloc / jmp).
+    bool needsRuneCLRStackGuard = false;
+    if (opts.jitFlags->IsSet(JitFlags::JIT_FLAG_RUNECLR_STACK_GUARD) && !opts.IsOSR() &&
+        !opts.jitFlags->IsSet(JitFlags::JIT_FLAG_IL_STUB) && !opts.IsReversePInvoke())
+    {
+        class StackGrowthCallFinder final : public GenTreeVisitor<StackGrowthCallFinder>
+        {
+        public:
+            enum
+            {
+                DoPreOrder = true,
+            };
+
+            bool m_found = false;
+
+            StackGrowthCallFinder(Compiler* comp)
+                : GenTreeVisitor<StackGrowthCallFinder>(comp)
+            {
+            }
+
+            fgWalkResult PreOrderVisit(GenTree** use, GenTree* user)
+            {
+                GenTree* const tree = *use;
+                if (tree->OperIs(GT_LCLHEAP))
+                {
+                    m_found = true;
+                    return WALK_ABORT;
+                }
+                if (tree->IsCall())
+                {
+                    GenTreeCall* call = tree->AsCall();
+                    if (!call->IsHelperCall() ||
+                        Compiler::s_helperCallProperties.MayRunCctor(call->GetHelperNum()))
+                    {
+                        m_found = true;
+                        return WALK_ABORT;
+                    }
+                }
+                return WALK_CONTINUE;
+            }
+        };
+
+        StackGrowthCallFinder finder(this);
+        for (BasicBlock* const block : Blocks())
+        {
+            if (block->HasFlag(BBF_HAS_JMP))
+            {
+                needsRuneCLRStackGuard = true;
+                break;
+            }
+            for (Statement* const stmt : block->Statements())
+            {
+                finder.WalkTree(stmt->GetRootNodePointer(), nullptr);
+                if (finder.m_found)
+                {
+                    needsRuneCLRStackGuard = true;
+                    break;
+                }
+            }
+            if (needsRuneCLRStackGuard)
+            {
+                break;
+            }
+        }
+    }
+
     // Merge return points if required or beneficial
     MergedReturns merger(this);
 
@@ -2665,6 +2732,15 @@ PhaseStatus Compiler::fgAddInternal()
 
         fgNewStmtAtBeg(fgFirstBB, gtNewQmarkNode(TYP_VOID, guardCheckCond, callback->AsColon()));
 
+        madeChanges = true;
+    }
+
+    if (needsRuneCLRStackGuard)
+    {
+        // Inserted into the top-level scratch init block fgFirstBB (outside all EH try/handler
+        // regions and never a loop target), after fgAddSyncMethodEnterExit so it runs before Monitor.Enter.
+        GenTree* stackGuardCall = gtNewHelperCallNode(CORINFO_HELP_RUNECLR_STACK_GUARD, TYP_VOID);
+        fgNewStmtAtBeg(fgFirstBB, stackGuardCall);
         madeChanges = true;
     }
 

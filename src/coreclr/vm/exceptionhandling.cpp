@@ -3088,6 +3088,28 @@ extern "C" CLR_BOOL QCALLTYPE EHEnumInitFromStackFrameIterator(StackFrameIterato
     return TRUE;
 }
 
+static bool RuneCLRIsProtectedJitAuthorFrame(StackFrameIterator* pFrameIter) noexcept
+{
+#ifdef FEATURE_INTERPRETER
+    extern bool IsRuneCLRProtectedJitStackGuardEnabled() noexcept;
+    if (!IsRuneCLRProtectedJitStackGuardEnabled())
+        return false;
+    if (pFrameIter == nullptr)
+        return false;
+    MethodDesc* pMD = pFrameIter->m_crawl.GetFunction();
+    if (pMD == nullptr)
+        return false;
+    Module* pModule = pMD->GetModule();
+    if (pModule == nullptr || !pModule->IsCollectible())
+        return false;
+    PEAssembly* pPE = pModule->GetPEAssembly();
+    AssemblyBinder* pBinder = pPE != nullptr ? pPE->GetAssemblyBinder() : nullptr;
+    return pBinder != nullptr && pBinder->HasRuneCLREnvironmentGuard() && !pBinder->RuneCLRRequiresInterpreter();
+#else
+    return false;
+#endif
+}
+
 // The doNotCalculateCatchType option makes the function skip calculation of the catch type. It is used in
 // the 2nd pass of EH to avoid possible GC stemming from a call to ResolveEHClause.
 CLR_BOOL EHEnumNextWorker(EH_CLAUSE_ENUMERATOR* pEHEnum, RhEHClause* pEHClause, bool doNotCalculateCatchType = false)
@@ -3096,6 +3118,30 @@ CLR_BOOL EHEnumNextWorker(EH_CLAUSE_ENUMERATOR* pEHEnum, RhEHClause* pEHClause, 
 
     ExtendedEHClauseEnumerator *pExtendedEHEnum = (ExtendedEHClauseEnumerator*)pEHEnum;
     StackFrameIterator *pFrameIter = pExtendedEHEnum->pFrameIter;
+
+    bool skipProtectedAuthorCatch = false;
+    bool skipProtectedAuthorFinally = false;
+    if (RuneCLRIsProtectedJitAuthorFrame(pFrameIter))
+    {
+        Thread* pThreadCheck = GetThread();
+        ExInfo* pExInfoCheck = (ExInfo*)pThreadCheck->GetExceptionState()->GetCurrentExceptionTracker();
+        if (pExInfoCheck != NULL)
+        {
+            GCX_COOP();
+            OBJECTREF throwable = pExInfoCheck->GetThrowable();
+            if (throwable != NULL &&
+                CoreLibBinder::IsException(throwable->GetMethodTable(), kInsufficientExecutionStackException))
+            {
+                // Protected JIT soft stack overflow must bypass author catch/filter clauses so
+                // recursive try/catch (catch { throw; } or catch { Recurse(); }) unwinds straight
+                // to the trusted host boundary in constant stack space instead of nesting EH frames.
+                skipProtectedAuthorCatch = true;
+                // Keep normal finally/fault (e.g. lock/Monitor.Exit) on first unwind, but skip
+                // author finally/fault once a nested overflow collides (e.g. finally { Recurse(); }).
+                skipProtectedAuthorFinally = (pExInfoCheck->m_pPrevNestedInfo != NULL);
+            }
+        }
+    }
 
     while (pEHEnum->iCurrentPos < pExtendedEHEnum->EHCount)
     {
@@ -3109,6 +3155,19 @@ CLR_BOOL EHEnumNextWorker(EH_CLAUSE_ENUMERATOR* pEHEnum, RhEHClause* pEHClause, 
         ExInfo* pExInfo = (ExInfo*)pThread->GetExceptionState()->GetCurrentExceptionTracker();
         pExInfo->m_CurrentClause = EHClause;
 
+        // Clear special flags - like COR_ILEXCEPTION_CLAUSE_CACHED_CLASS
+        ULONG flags = (CorExceptionFlag)(EHClause.Flags & 0x0f);
+
+        if (skipProtectedAuthorCatch)
+        {
+            const bool isFinallyOrFault = (flags & (COR_ILEXCEPTION_CLAUSE_FINALLY | COR_ILEXCEPTION_CLAUSE_FAULT)) != 0;
+            if (!isFinallyOrFault || skipProtectedAuthorFinally)
+            {
+                result = FALSE;
+                continue;
+            }
+        }
+
         pEHClause->_tryStartOffset = EHClause.TryStartPC;
         pEHClause->_tryEndOffset = EHClause.TryEndPC;
         // TODO-NewEH: The GetCodeAddressForRelOffset is expensive when the code is hot/cold split. Postpone this to
@@ -3121,9 +3180,6 @@ CLR_BOOL EHEnumNextWorker(EH_CLAUSE_ENUMERATOR* pEHEnum, RhEHClause* pEHClause, 
 
         result = TRUE;
         pEHClause->_isSameTry = (EHClause.Flags & COR_ILEXCEPTION_CLAUSE_SAMETRY) != 0;
-
-        // Clear special flags - like COR_ILEXCEPTION_CLAUSE_CACHED_CLASS
-        ULONG flags = (CorExceptionFlag)(EHClause.Flags & 0x0f);
 
         EH_LOG((LL_INFO100, "EHEnumNext: [0x%x..0x%x)%s, handler=%p\n",
             pEHClause->_tryStartOffset, pEHClause->_tryEndOffset,

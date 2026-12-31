@@ -47,6 +47,7 @@ public:
         JIT_FLAG_VERIFY_GC_MODE_TRANSITIONS = 32, // The JIT should emit the diagnostic helpers that verify GC mode transitions are legal
         JIT_FLAG_INTERPRET_REQUIRED       = 34, // VM requires interpretation of this IL body
         JIT_FLAG_WASM_MANAGED_HELPER    = 33, // Store a constant CoreLib frame identity instead of the incoming portable entrypoint
+        JIT_FLAG_RUNECLR_STACK_GUARD    = 35, // Protected JIT author method: emit soft stack overflow guard on non-leaf entry
 
         // Note: the mcs tool uses the currently unused upper flags bits when outputting SuperPMI MC file flags.
         // See EXTRA_JIT_FLAGS and spmidumphelper.cpp. Currently, these are bits 56 through 63. If they overlap,
@@ -150,6 +151,7 @@ public:
         FLAGS_EQUAL(CORJIT_FLAGS::CORJIT_FLAG_VERIFY_GC_MODE_TRANSITIONS, JIT_FLAG_VERIFY_GC_MODE_TRANSITIONS);
         FLAGS_EQUAL(CORJIT_FLAGS::CORJIT_FLAG_INTERPRET_REQUIRED, JIT_FLAG_INTERPRET_REQUIRED);
         FLAGS_EQUAL(CORJIT_FLAGS::CORJIT_FLAG_WASM_MANAGED_HELPER, JIT_FLAG_WASM_MANAGED_HELPER);
+        FLAGS_EQUAL(CORJIT_FLAGS::CORJIT_FLAG_RUNECLR_STACK_GUARD, JIT_FLAG_RUNECLR_STACK_GUARD);
 
 #undef FLAGS_EQUAL
     }

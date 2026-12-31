@@ -229,9 +229,13 @@ namespace System
         /// </summary>
         /// <param name="switchName">The name of the switch</param>
         /// <param name="isEnabled">The value to assign</param>
+        static partial void OnSwitchSet(string switchName, bool isEnabled);
+
         public static void SetSwitch(string switchName, bool isEnabled)
         {
             ArgumentException.ThrowIfNullOrEmpty(switchName);
+
+            OnSwitchSet(switchName, isEnabled);
 
             if (s_switches == null)
             {

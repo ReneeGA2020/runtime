@@ -336,6 +336,56 @@ namespace System.Runtime.CompilerServices
         [MethodImpl(MethodImplOptions.InternalCall)]
         public static extern safe bool TryEnsureSufficientExecutionStack();
 
+        // Per-thread cached soft stack guard limit for Protected JIT author methods.
+        // Fast path performs zero heap allocation, zero locking, and zero FCall transitions.
+        [ThreadStatic]
+        private static nuint t_runeCLRStackGuardLimit;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static unsafe void RuneCLR_EnsureSufficientExecutionStack()
+        {
+            int marker;
+            nuint sp = (nuint)(&marker);
+            nuint limit = t_runeCLRStackGuardLimit;
+            // Single unsigned branch covers both uninitialized (limit == 0 -> sp - 0 == sp >= sp)
+            // and overflow (sp < limit -> unsigned wraparound >= sp) on the hot path.
+            if ((nuint)(sp - limit) >= sp)
+            {
+                RuneCLR_EnsureSufficientExecutionStackSlow(sp);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RuneCLR_EnsureSufficientExecutionStackSlow(nuint sp)
+        {
+            nuint limit = t_runeCLRStackGuardLimit;
+            if (limit == 0)
+            {
+                limit = RuneCLRGetStackGuardLimit();
+                if (limit == 0)
+                {
+                    EnsureSufficientExecutionStack();
+                    return;
+                }
+                t_runeCLRStackGuardLimit = limit;
+            }
+
+            if (sp < limit)
+            {
+                ThrowInsufficientExecutionStack();
+            }
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ThrowInsufficientExecutionStack()
+        {
+            throw new InsufficientExecutionStackException();
+        }
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern safe nuint RuneCLRGetStackGuardLimit();
+
         public static object GetUninitializedObject(
             // This API doesn't call any constructors, but the type needs to be seen as constructed.
             // A type is seen as constructed if a constructor is kept.

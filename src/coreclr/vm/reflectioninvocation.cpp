@@ -869,6 +869,134 @@ FCIMPL0(FC_BOOL_RET, RuntimeHelpers_TryEnsureSufficientExecutionStack)
 }
 FCIMPLEND
 
+static Volatile<bool> g_fRuneCLRProtectedJitStackGuardEnabled = false;
+
+bool IsRuneCLRProtectedJitStackGuardEnabled() noexcept
+{
+    return g_fRuneCLRProtectedJitStackGuardEnabled.Load();
+}
+
+void SetRuneCLRProtectedJitStackGuardEnabled(bool enabled) noexcept
+{
+    g_fRuneCLRProtectedJitStackGuardEnabled.Store(enabled);
+}
+
+#ifdef FEATURE_INTERPRETER
+static bool RuneCLRMethodIsGuarded(MethodDesc* pMD) noexcept
+{
+    if (pMD == nullptr)
+        return false;
+    Module* pModule = pMD->GetModule();
+    if (pModule == nullptr || !pModule->IsCollectible())
+        return false;
+    PEAssembly* pPE = pModule->GetPEAssembly();
+    AssemblyBinder* pBinder = pPE != nullptr ? pPE->GetAssemblyBinder() : nullptr;
+    return pBinder != nullptr &&
+        (pBinder->HasRuneCLREnvironmentGuard() || pBinder->RuneCLRRequiresInterpreter());
+}
+
+static StackWalkAction RuneCLRCheckNoGuardedFrameCallback(CrawlFrame* pCf, VOID* pData)
+{
+    bool* pFoundGuarded = reinterpret_cast<bool*>(pData);
+    if (!pCf->IsFrameless())
+    {
+        Frame* pFrame = pCf->GetFrame();
+        if (pFrame != NULL && pFrame->GetFrameIdentifier() == FrameIdentifier::InterpreterFrame)
+        {
+            InterpMethodContextFrame* pCur = ((InterpreterFrame*)pFrame)->GetTopInterpMethodContextFrame();
+            while (pCur != NULL)
+            {
+                if (pCur->startIp != NULL && pCur->startIp->Method != NULL &&
+                    RuneCLRMethodIsGuarded(pCur->startIp->Method->methodHnd))
+                {
+                    *pFoundGuarded = true;
+                    return SWA_ABORT;
+                }
+                pCur = pCur->pParent;
+            }
+        }
+        return SWA_CONTINUE;
+    }
+
+    if (RuneCLRMethodIsGuarded(pCf->GetFunction()))
+    {
+        *pFoundGuarded = true;
+        return SWA_ABORT;
+    }
+    return SWA_CONTINUE;
+}
+#endif
+
+extern "C" void QCALLTYPE AppContext_SetRuneCLRProtectedJitStackGuard(BOOL enabled, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    BEGIN_QCALL;
+
+#ifdef FEATURE_INTERPRETER
+    {
+        GCX_COOP();
+        Thread* pThread = GetThread();
+        if (pThread != nullptr)
+        {
+            bool foundGuarded = false;
+            StackWalkAction action = pThread->StackWalkFrames(
+                RuneCLRCheckNoGuardedFrameCallback,
+                &foundGuarded,
+                SKIPFUNCLETS | QUICKUNWIND | NO_INTERP_FRAME_EXPANSION,
+                PTR_NULL);
+            if (foundGuarded || action == SWA_FAILED)
+            {
+                COMPlusThrow(kUnauthorizedAccessException);
+            }
+        }
+    }
+    SetRuneCLRProtectedJitStackGuardEnabled(enabled != FALSE);
+#else
+    (void)enabled;
+#endif
+
+    END_QCALL;
+}
+
+// Returns the per-thread soft stack guard limit for Protected JIT author methods.
+// Leaves headroom (up to 256 KiB on 64-bit, capped at 1/4 of thread stack, never below
+// m_CacheStackSufficientExecutionLimit) so InsufficientExecutionStackException can unwind
+// cleanly and isolate a single session instead of hitting the OS guard page and aborting the Host.
+FCIMPL0(UINT_PTR, RuntimeHelpers_RuneCLRGetStackGuardLimit)
+{
+    FCALL_CONTRACT;
+
+    Thread* pThread = GetThread();
+    if (pThread == nullptr)
+        return 0;
+
+    UINT_PTR sufficient = pThread->GetCachedStackSufficientExecutionLimit();
+    if (sufficient == 0)
+    {
+        if (!pThread->SetStackLimits(Thread::fAll))
+            return 0;
+        sufficient = pThread->GetCachedStackSufficientExecutionLimit();
+    }
+
+    UINT_PTR stackLimit = reinterpret_cast<UINT_PTR>(pThread->GetCachedStackLimit());
+    UINT_PTR stackBase = reinterpret_cast<UINT_PTR>(pThread->GetCachedStackBase());
+    if (stackLimit == 0 || stackBase <= stackLimit)
+        return sufficient;
+
+    const UINT_PTR stackSize = stackBase - stackLimit;
+#ifdef HOST_64BIT
+    const UINT_PTR desiredReserve = 256 * 1024;
+#else
+    const UINT_PTR desiredReserve = 128 * 1024;
+#endif
+    const UINT_PTR quarterStack = stackSize / 4;
+    const UINT_PTR reserve = quarterStack < desiredReserve ? quarterStack : desiredReserve;
+    const UINT_PTR guarded = stackLimit + reserve;
+    return (guarded > sufficient && guarded < stackBase) ? guarded : sufficient;
+}
+FCIMPLEND
+
 #ifdef FEATURE_COMINTEROP
 extern "C" void QCALLTYPE ReflectionInvocation_InvokeDispMethod(
     QCall::ObjectHandleOnStack type,

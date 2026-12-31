@@ -133,6 +133,27 @@ static bool RuneCLRShouldUseThreadJitMinOpts(MethodDesc* pMD) noexcept
     return pBinder != nullptr && pBinder->HasRuneCLREnvironmentGuard();
 }
 
+// Emit a soft stack overflow guard on non-leaf Protected JIT author methods only
+// (excludes interpreter-required ALCs, framework/default ALCs, and IL stubs).
+static bool RuneCLRNeedsProtectedJitStackGuard(MethodDesc* pMD) noexcept
+{
+#ifdef FEATURE_INTERPRETER
+    extern bool IsRuneCLRProtectedJitStackGuardEnabled() noexcept;
+    if (!IsRuneCLRProtectedJitStackGuardEnabled())
+        return false;
+    if (pMD == nullptr || pMD->IsILStub())
+        return false;
+    Module* pModule = pMD->GetModule();
+    if (pModule == nullptr || !pModule->IsCollectible())
+        return false;
+    PEAssembly* pPE = pModule->GetPEAssembly();
+    AssemblyBinder* pBinder = pPE != nullptr ? pPE->GetAssemblyBinder() : nullptr;
+    return pBinder != nullptr && pBinder->HasRuneCLREnvironmentGuard() && !pBinder->RuneCLRRequiresInterpreter();
+#else
+    return false;
+#endif
+}
+
 // This prevents tearing of 64 bit values on 32 bit systems
 static inline
 int64_t AtomicLoad64WithoutTearing(int64_t volatile *valueRef)
@@ -10891,6 +10912,11 @@ static CORJIT_FLAGS GetCompileFlags(PrepareCodeConfig* prepareConfig, MethodDesc
     if (!ftn->GetLoaderAllocator()->CanUnload())
     {
         flags.Set(CORJIT_FLAGS::CORJIT_FLAG_FROZEN_ALLOC_ALLOWED);
+    }
+
+    if (!flags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_AOT) && RuneCLRNeedsProtectedJitStackGuard(ftn))
+    {
+        flags.Set(CORJIT_FLAGS::CORJIT_FLAG_RUNECLR_STACK_GUARD);
     }
 
     // Set optimization flags

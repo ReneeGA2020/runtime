@@ -72,5 +72,17 @@ namespace System
         [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "AppContext_SetFirstChanceExceptionHandler")]
         [SuppressGCTransition]
         private static partial void SetFirstChanceExceptionHandlerInternal();
+
+        static partial void OnSwitchSet(string switchName, bool isEnabled)
+        {
+            if (string.Equals(switchName, "RuneCLR.EnableProtectedJitStackGuard", StringComparison.Ordinal))
+            {
+                SetRuneCLRProtectedJitStackGuardInternal(isEnabled);
+            }
+        }
+
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "AppContext_SetRuneCLRProtectedJitStackGuard")]
+        private static partial void SetRuneCLRProtectedJitStackGuardInternal([MarshalAs(UnmanagedType.Bool)] bool enabled);
     }
 }
