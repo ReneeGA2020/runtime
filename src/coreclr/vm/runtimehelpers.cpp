@@ -98,6 +98,7 @@
 static const Entry s_RuntimeHelpers[] =
 {
     DllImportEntry(AppContext_SetFirstChanceExceptionHandler)
+    DllImportEntry(AppContext_SetRuneCLRCollectibleCctorMinOpts)
     DllImportEntry(AppContext_SetRuneCLRProtectedJitStackGuard)
     DllImportEntry(AppContext_TryGetHostPropertyValue)
     DllImportEntry(AppDomain_CreateDynamicAssembly)

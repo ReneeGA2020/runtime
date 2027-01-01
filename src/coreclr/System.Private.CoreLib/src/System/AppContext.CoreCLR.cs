@@ -79,10 +79,18 @@ namespace System
             {
                 SetRuneCLRProtectedJitStackGuardInternal(isEnabled);
             }
+            else if (string.Equals(switchName, "RuneCLR.EnableCollectibleCctorMinOpts", StringComparison.Ordinal))
+            {
+                SetRuneCLRCollectibleCctorMinOptsInternal(isEnabled);
+            }
         }
 
         [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
         [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "AppContext_SetRuneCLRProtectedJitStackGuard")]
         private static partial void SetRuneCLRProtectedJitStackGuardInternal([MarshalAs(UnmanagedType.Bool)] bool enabled);
+
+        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
+        [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "AppContext_SetRuneCLRCollectibleCctorMinOpts")]
+        private static partial void SetRuneCLRCollectibleCctorMinOptsInternal([MarshalAs(UnmanagedType.Bool)] bool enabled);
     }
 }

@@ -611,6 +611,17 @@ HRESULT CorHost2::CreateAppDomainWithManager(
                  u16_strcmp(pPropertyValues[i], W("True")) == 0 ||
                  u16_strcmp(pPropertyValues[i], W("1")) == 0));
         }
+        else
+        if (u16_strcmp(pPropertyNames[i], W("RuneCLR.EnableCollectibleCctorMinOpts")) == 0)
+        {
+            extern void SetRuneCLRCollectibleCctorMinOptsEnabled(bool enabled) noexcept;
+            SetRuneCLRCollectibleCctorMinOptsEnabled(
+                pPropertyValues[i] != NULL &&
+                (u16_strcmp(pPropertyValues[i], W("true")) == 0 ||
+                 u16_strcmp(pPropertyValues[i], W("TRUE")) == 0 ||
+                 u16_strcmp(pPropertyValues[i], W("True")) == 0 ||
+                 u16_strcmp(pPropertyValues[i], W("1")) == 0));
+        }
     }
 
     pDomain->SetNativeDllSearchDirectories(pwzNativeDllSearchDirectories);

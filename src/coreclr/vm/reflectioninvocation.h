@@ -52,6 +52,10 @@ bool IsRuneCLRProtectedJitStackGuardEnabled() noexcept;
 void SetRuneCLRProtectedJitStackGuardEnabled(bool enabled) noexcept;
 extern "C" void QCALLTYPE AppContext_SetRuneCLRProtectedJitStackGuard(BOOL enabled, QCallExceptionStatus* qcallError);
 
+bool IsRuneCLRCollectibleCctorMinOptsEnabled();
+void SetRuneCLRCollectibleCctorMinOptsEnabled(bool enabled) noexcept;
+extern "C" void QCALLTYPE AppContext_SetRuneCLRCollectibleCctorMinOpts(BOOL enabled, QCallExceptionStatus* qcallError);
+
 extern "C" void QCALLTYPE ReflectionInvocation_CompileMethod(MethodDesc * pMD, QCallExceptionStatus* qcallError);
 
 extern "C" void QCALLTYPE ReflectionInvocation_RunClassConstructor(QCall::TypeHandle pType, QCallExceptionStatus* qcallError);

@@ -135,6 +135,28 @@ static bool RuneCLRShouldUseThreadJitMinOpts(MethodDesc* pMD) noexcept
 
 // Emit a soft stack overflow guard on non-leaf Protected JIT author methods only
 // (excludes interpreter-required ALCs, framework/default ALCs, and IL stubs).
+// Compile class constructors (.cctor) defined in collectible ALCs with MinOpts by default
+// (toggleable via RuneCLR.EnableCollectibleCctorMinOpts / DOTNET_RuneCLR_CollectibleCctorMinOpts).
+// Scoped strictly per-method to .cctor so methods called by .cctor stay fully optimized,
+// and non-collectible ALCs or [MethodImpl(AggressiveOptimization)] .cctors are untouched.
+static bool RuneCLRShouldUseCollectibleCctorMinOpts(MethodDesc* pMD)
+{
+    if (pMD == nullptr || !pMD->IsStatic() || pMD->IsNoMetadata() || pMD->IsILStub())
+        return false;
+    LoaderAllocator* pLA = pMD->GetLoaderAllocator();
+    if (pLA == nullptr || !pLA->IsCollectible())
+        return false;
+    Module* pModule = pMD->GetModule();
+    if (pModule == nullptr || !pModule->IsCollectible())
+        return false;
+    if (!pMD->IsClassConstructor())
+        return false;
+    if (pMD->RequestedAggressiveOptimization())
+        return false;
+    extern bool IsRuneCLRCollectibleCctorMinOptsEnabled();
+    return IsRuneCLRCollectibleCctorMinOptsEnabled();
+}
+
 static bool RuneCLRNeedsProtectedJitStackGuard(MethodDesc* pMD) noexcept
 {
 #ifdef FEATURE_INTERPRETER
@@ -10928,7 +10950,9 @@ static CORJIT_FLAGS GetCompileFlags(PrepareCodeConfig* prepareConfig, MethodDesc
         if (optType == OPT_RANDOM)
             optType = methodInfo->ILCodeSize % OPT_RANDOM;
 
-        if (g_pConfig->JitMinOpts() || RuneCLRShouldUseThreadJitMinOpts(ftn))
+        if (g_pConfig->JitMinOpts()
+            || RuneCLRShouldUseThreadJitMinOpts(ftn)
+            || (!flags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_AOT) && RuneCLRShouldUseCollectibleCctorMinOpts(ftn)))
         {
             flags.Set(CORJIT_FLAGS::CORJIT_FLAG_MIN_OPT);
         }

@@ -881,6 +881,26 @@ void SetRuneCLRProtectedJitStackGuardEnabled(bool enabled) noexcept
     g_fRuneCLRProtectedJitStackGuardEnabled.Store(enabled);
 }
 
+// -1 = uninitialized (lazy read DOTNET_RuneCLR_CollectibleCctorMinOpts, default 1 = enabled);
+//  0 = disabled, 1 = enabled.
+static LONG g_runeCLRCollectibleCctorMinOptsState = -1;
+
+bool IsRuneCLRCollectibleCctorMinOptsEnabled()
+{
+    LONG state = VolatileLoad(&g_runeCLRCollectibleCctorMinOptsState);
+    if (state >= 0)
+        return state != 0;
+
+    LONG initial = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_RuneCLRCollectibleCctorMinOpts) != 0 ? 1 : 0;
+    LONG prior = InterlockedCompareExchange(&g_runeCLRCollectibleCctorMinOptsState, initial, -1);
+    return (prior >= 0 ? prior : initial) != 0;
+}
+
+void SetRuneCLRCollectibleCctorMinOptsEnabled(bool enabled) noexcept
+{
+    VolatileStore(&g_runeCLRCollectibleCctorMinOptsState, static_cast<LONG>(enabled ? 1 : 0));
+}
+
 #ifdef FEATURE_INTERPRETER
 static bool RuneCLRMethodIsGuarded(MethodDesc* pMD) noexcept
 {
@@ -955,6 +975,36 @@ extern "C" void QCALLTYPE AppContext_SetRuneCLRProtectedJitStackGuard(BOOL enabl
 #else
     (void)enabled;
 #endif
+
+    END_QCALL;
+}
+
+extern "C" void QCALLTYPE AppContext_SetRuneCLRCollectibleCctorMinOpts(BOOL enabled, QCallExceptionStatus* qcallError)
+{
+    QCALL_CONTRACT;
+
+    BEGIN_QCALL;
+
+#ifdef FEATURE_INTERPRETER
+    {
+        GCX_COOP();
+        Thread* pThread = GetThread();
+        if (pThread != nullptr)
+        {
+            bool foundGuarded = false;
+            StackWalkAction action = pThread->StackWalkFrames(
+                RuneCLRCheckNoGuardedFrameCallback,
+                &foundGuarded,
+                SKIPFUNCLETS | QUICKUNWIND | NO_INTERP_FRAME_EXPANSION,
+                PTR_NULL);
+            if (foundGuarded || action == SWA_FAILED)
+            {
+                COMPlusThrow(kUnauthorizedAccessException);
+            }
+        }
+    }
+#endif
+    SetRuneCLRCollectibleCctorMinOptsEnabled(enabled != FALSE);
 
     END_QCALL;
 }
