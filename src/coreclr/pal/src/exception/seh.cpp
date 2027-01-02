@@ -225,21 +225,6 @@ static void EnsureExceptionRecordsOnHeap(PAL_SEHException* exception)
     exception->RecordsOnStack = false;
 }
 
-/*++
-Function:
-    SEHProcessException
-
-    Send the PAL exception to any handler registered.
-
-Parameters:
-    PAL_SEHException* exception
-
-Return value:
-    Returns TRUE if the exception happened in managed code and the execution should
-    continue (with possibly modified context).
-    Returns FALSE if the exception happened in managed code and it was not handled.
-    In case the exception was handled by calling a catch handler, it doesn't return at all.
---*/
 BOOL
 SEHCanHandleHardwareException(PCONTEXT contextRecord, PEXCEPTION_RECORD exceptionRecord)
 {
@@ -260,6 +245,24 @@ SEHCanHandleHardwareException(PCONTEXT contextRecord, PEXCEPTION_RECORD exceptio
     return CatchHardwareExceptionHolder::IsEnabled() ? TRUE : FALSE;
 }
 
+/*++
+Function:
+    SEHProcessException
+
+    Send the PAL exception to any handler registered.
+    It also saves its return address so that PAL_VirtualUnwind can detect the frame of its caller.
+    It must not be inlined. Otherwise it would save the return address of its caller.
+
+Parameters:
+    PAL_SEHException* exception
+
+Return value:
+    Returns TRUE if the exception happened in managed code and the execution should
+    continue (with possibly modified context).
+    Returns FALSE if the exception happened in managed code and it was not handled.
+    In case the exception was handled by calling a catch handler, it doesn't return at all.
+--*/
+__attribute__((noinline))
 BOOL
 SEHProcessException(PAL_SEHException* exception)
 {
