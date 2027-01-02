@@ -4,9 +4,17 @@ on:
   push:
     branches:
       - runeclr/dev
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.github/instructions/**'
   pull_request:
     branches:
       - runeclr/dev
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.github/instructions/**'
   workflow_dispatch:
     inputs:
       configuration:
