@@ -289,6 +289,76 @@ and fall through to `dlsym` when unregistered or when the callback returns
 in [the host symbol resolver document](runeclr-host-symbol-resolver.md). Preserve
 both hooks across all future upstream `dotnet/runtime` syncs.
 
+## 2027-01-02 upstream sync
+
+The 2027-01-02 merge advances the Microsoft upstream pin from
+`83d6db9706cf44e29cf650e0c08e571d9fe7a773` to
+`ce3dd6339c1d9cf9ed5ed4860d9f6b7a91d0a9b2` (66 Microsoft commits),
+preserving fork parent `7b9e71da51ae5722f380d6574c7d0b54df3cb282` at merge
+commit `55a4123610751fc93a33da2046eced440ded14e5`. Fork `main` was also
+fast-forwarded from `426a7e17bb8` to `ce3dd6339c1`. Upstream `main` still
+targets .NET 12 (`12.0.0-alpha`); no official `release/12*` branch or `v12*`
+GA tag exists yet.
+
+Integration notes:
+
+- Two RuneCLR upstream PRs landed in Microsoft `main` and match `runeclr/dev`
+  byte-for-byte: `#140061` (`SharedArrayPool<T>` / `Gen2GcCallback` collectible
+  unload) and `#140062` (ARM64 `InterpreterStub` `FEATURE_EMULATED_TLS`).
+- Upstream did not change the JIT-EE interface (`jiteeversionguid.h`), so the
+  existing GUID `34a702a5-4e78-4eac-94c2-aa58ae2ace74` is preserved. Upstream
+  `#140087` now validates JIT-EE GUID compatibility at crossgen2/ILC startup.
+- `src/coreclr/pal/src/exception/seh.cpp`: upstream `#139856` (macOS Release
+  Full LTO) added `__attribute__((noinline))` directly above
+  `SEHProcessException`, where `runeclr/dev` had inserted
+  `SEHCanHandleHardwareException`. The merge places
+  `SEHCanHandleHardwareException` before the `SEHProcessException` comment
+  block so `__attribute__((noinline))` applies to `SEHProcessException`.
+- Upstream `#139712` changed test utility `PlatformDetection.IsPreciseGcSupported`
+  to `!IsInterpreter` (tracking conservative interpreter stack reporting in
+  `dotnet/runtime#118965`). This is test-only; RuneCLR's own suites remain the
+  required collectible-unload gate under the interpreter.
+
+Windows x64 Release verification on merged source `55a41236107`:
+
+- `build.cmd -subset clr -configuration Release -arch x64 -clrinterpreter -ci`:
+  PASS, 0 warnings, 0 errors (including `System.Private.CoreLib` crossgen2).
+- `build.cmd -subset libs -configuration Release -arch x64 -clrinterpreter -ci`:
+  PASS, 0 errors and the 6 existing NuGet audit warnings for upstream-pinned
+  MsQuic 2.6.4.
+- `src/tests/build.cmd -arch x64 release GenerateLayoutOnly`: PASS; `coreclr.dll`,
+  `clrinterpreter.dll`, `clrjit.dll` and `System.Private.CoreLib.dll` SHA-256
+  hashes match across `artifacts/bin/coreclr/windows.x64.Release`, the private
+  testhost and `Core_Root`.
+- RuneCLR private CoreCLR tests on `Core_Root`:
+  `CallbackEpochDeadline --functional` PASS (exit 0);
+  `ProtectedJitStackGuard` PASS (exit 100);
+  `CollectibleCctorMinOpts` PASS (exit 100, 15/15 assertions).
+- Upstream CoreCLR tests on `Core_Root`:
+  `JIT/interpreter/InterpreterTester` exit 100;
+  `Interpreter.dll` (`DOTNET_Interpreter=RunInterpreterTests`) exit 100
+  (`All tests passed successfully!`);
+  new upstream regressions `CallSiteEH` (`DOTNET_InterpMode=1`), `newarr_eh`
+  (`DOTNET_InterpMode=1`) and `McjLoadContexts` all exit 100.
+- Managed library tests on the private testhost:
+  `System.Runtime.Loader.Tests` 214 total (0 failed, 1 skipped);
+  `System.Buffers.Tests` 93 total (0 failed, 1 skipped);
+  `System.Text.Json.Tests` (`CollectibleAccessorTests`) 9/9 passed.
+- RuneCLR host suites (`577cb28371d5`) on the private testhost:
+  `RuneCLR.Runtime.Tests` **165/165** ordinary and **165/165**
+  `--require-interpreter` (with late-map);
+  `RuneCLR.ReflectionPolicy.Tests`: `--require-private-runtime` **124 cases**,
+  `--environment-guard` and `--protected-jit` all PASS;
+  `RuneCLR.SessionOrigin.Tests --expect-fixed --require-origin`: PASS
+  (`fixedModeObserved=true`, `originScanCapability=1`, `hostThreadAllowed=true`);
+  `RuneCLR.EpochDeadline.Tests`: **24 passed, 0 skipped, 0 failed**;
+  `RuneCLR.SampleHost --collect` A-B-A completes and collects in both modes;
+  `eng/verify-interpreter-dispatch.ps1` all 6 probe lanes PASS;
+  `RuneCLR.GroupedHost.Tests` `--positive` **8/8** and `--callback-policy` **2/2** PASS.
+
+These are Windows x64 Release functional results only. They do not establish
+macOS, Linux, Android, iOS, physical-device or performance acceptance.
+
 ## Cadence
 
 Merge Microsoft upstream **every two weeks, Monday 10:00 Asia/Shanghai**. The
